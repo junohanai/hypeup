@@ -14,6 +14,8 @@
 
 현재 운영 스케줄러는 `junohanai/hypeup`의 GitHub Actions `Lens roster scheduler`다. 기본 브랜치에서 5분 간격으로 실행하며, 저장소의 `LENS_DISCOVERY_BATCH_TICK_SECRET`과 Vercel의 `IG_DISCOVERY_BATCH_TICK_SECRET`에는 같은 값을 배치 전용 비밀로 등록한다. 매 호출은 새 배치를 시작하지 않고 진행 중인 대기열만 확인한다. [GitHub 예약 실행](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
+예약 호출이 오지 않으면, 기존 배치를 재개한 뒤 Actions의 수동 실행에서 `continue_queue`를 선택할 수 있다. 이 모드는 같은 대기열을 한 작업씩 이어서 확인하고, 대기열이 비었거나 일시 중지됐거나 실행 시간 상한에 닿으면 멈춘다. 수동 옵션을 선택하지 않은 호출은 기존대로 한 작업만 확인한다.
+
 별도 상시 실행 환경이 필요한 경우의 대안은 `node scripts/run-lens-discovery-roster.mjs`다. 이 프로세스에도 위와 같은 배치 시크릿을 `IG_DISCOVERY_BATCH_TICK_SECRET` 환경 변수로 주입한다. 한 번만 실행하는 옵션은 `--once`다. 기본 대상은 `https://www.lens4u.here/api/cron/discovery-roster`이며, 운영자가 명시적으로 지정한 `LENS_DISCOVERY_ROSTER_ORIGIN`으로 바꿀 수 있다. 인증 토큰은 요청 헤더로만 보내고 리디렉션을 따라가지 않는다.
 
 프로젝트에서 분 단위 예약이 가능하면 같은 엔드포인트를 Vercel Cron에 연결할 수도 있다. 기존 예약은 변경하지 않고, 계정·실행 환경을 확인한 뒤 지속 실행 수단을 하나 연결한다. [Vercel Cron 실행 간격](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)

@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "4-59/5 * * * *"
   workflow_dispatch:
+    inputs:
+      continue_queue:
+        description: "Continue processing the current roster queue until it stops"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -15,20 +20,46 @@ jobs:
   tick:
     if: github.repository == 'junohanai/hypeup' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: ${{ inputs.continue_queue && 360 || 3 }}
     steps:
       - name: Advance the Lens roster queue
         shell: bash
         env:
           ROSTER_TICK_SECRET: ${{ secrets.LENS_DISCOVERY_BATCH_TICK_SECRET }}
+          ROSTER_CONTINUE_QUEUE: ${{ inputs.continue_queue && 'true' || 'false' }}
         run: |
           if [[ -z "$ROSTER_TICK_SECRET" ]]; then
             echo "The Lens roster scheduler secret is not configured." >&2
             exit 1
           fi
-          response=$(
-            printf 'Authorization: Bearer %s\n' "$ROSTER_TICK_SECRET" |
-              curl --proto '=https' --silent --show-error --fail --max-time 115 \
-                --header @- https://www.lens4u.here/api/cron/discovery-roster
-          )
-          jq -er '.state | select(. == "idle" or . == "processed" or . == "deferred" or . == "paused" or . == "lease_lost")' <<< "$response"
+          deadline=$((SECONDS + 6 * 60 * 60 - 180))
+          failures=0
+          while true; do
+            if ! response=$(
+              printf 'Authorization: Bearer %s\n' "$ROSTER_TICK_SECRET" |
+                curl --proto '=https' --silent --show-error --fail --max-time 115 \
+                  --header @- https://www.lens4u.here/api/cron/discovery-roster
+            ); then
+              if [[ "$ROSTER_CONTINUE_QUEUE" != true ]] || (( failures >= 3 )); then exit 1; fi
+              failures=$((failures + 1))
+              interval=$((15 * 2 ** failures))
+              if (( SECONDS + interval >= deadline )); then exit 1; fi
+              sleep "$interval"
+              continue
+            fi
+            state=$(jq -er '.state | select(. == "idle" or . == "processed" or . == "deferred" or . == "paused" or . == "lease_lost")' <<< "$response")
+            failures=0
+            printf '%s\n' "$state"
+
+            if [[ "$ROSTER_CONTINUE_QUEUE" != true ]]; then exit 0; fi
+            case "$state" in
+              idle|paused) exit 0 ;;
+              processed) interval=5 ;;
+              deferred|lease_lost) interval=65 ;;
+            esac
+            if (( SECONDS + interval >= deadline )); then
+              echo "Stopped at the continuous run time limit. The queue is unchanged."
+              exit 0
+            fi
+            sleep "$interval"
+          done
