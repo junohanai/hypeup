@@ -127,3 +127,124 @@ test(
     }
   },
 );
+
+test(
+  "the batch follower gate stops before any grid work and preserves ordinary lookup",
+  {
+    skip:
+      process.env.LENS_TEST_BROWSER !== "1" &&
+      "Set LENS_TEST_BROWSER=1 to run the isolated Chromium DOM fixture",
+  },
+  async () => {
+    const cases = {
+      threshold: {
+        markup:
+          '<a href="#" aria-label="5K followers"><span title="5,000">5K</span> followers</a>',
+        outside: true,
+      },
+      below: {
+        markup:
+          '<button type="button" aria-label="4,999 followers">4,999 followers</button>',
+      },
+      zero: { markup: '<button type="button">0 followers</button>' },
+      ambiguous: {
+        markup:
+          '<button type="button">5.0K followers<span hidden title="6,000"></span></button>',
+      },
+      low_bucket: { markup: '<button type="button">4.9K followers</button>' },
+      high_bucket: { markup: '<button type="button">5.1K followers</button>' },
+      late_title: {
+        markup:
+          '<button id="late-followers" type="button">5K followers</button>',
+        delay:
+          "setTimeout(() => document.querySelector('#late-followers').title = '4,999', 275);",
+      },
+    };
+    const server = await createServer({
+      root: fileURLToPath(new URL("../", import.meta.url)),
+      configFile: false,
+      envDir: false,
+      optimizeDeps: { noDiscovery: true, include: [] },
+      server: { middlewareMode: true, ws: false, watch: null },
+    });
+    let browser;
+    try {
+      const { readPublicInstagramPages } = await server.ssrLoadModule(
+        "/src/lib/instagram/discovery-page.ts",
+      );
+      browser = await chromium.launch({
+        args: ["--host-resolver-rules=MAP * ~NOTFOUND"],
+      });
+      const context = await browser.newContext({
+        viewport: { width: 620, height: 480 },
+        serviceWorkers: "block",
+      });
+      const visited = [];
+      const watchedPost = tile("gate_post", "", evidence(3, 1), "p");
+      await context.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        const match = /^\/([\w]+)\/(reels\/)?$/.exec(url.pathname);
+        const fixture = cases[match?.[1]];
+        if (
+          url.origin !== origin ||
+          !fixture ||
+          !route.request().isNavigationRequest()
+        )
+          return route.abort();
+        visited.push(url.pathname);
+        const body = match[2]
+          ? page("<header>Reels</header><p>No reels yet</p>")
+          : page(
+              `<header>${fixture.outside ? "Profile" : fixture.markup}</header>${fixture.outside ? fixture.markup : ""}${watchedPost}`,
+              `window.gridWork = 0;
+          const media = document.querySelector('a[href="/p/gate_post/"]');
+          const original = media.getBoundingClientRect.bind(media);
+          media.getBoundingClientRect = () => { window.gridWork++; return original(); };
+          window.scrollBy = () => { window.gridWork++; };
+          ${fixture.delay ?? ""}`,
+            );
+        await route.fulfill({ status: 200, contentType: "text/html", body });
+      });
+      const collect = (handle, gate = true) =>
+        readPublicInstagramPages(context, handle, {
+          scanBudgetMs: 3_300,
+          ...(gate ? { minimumFollowers: 5_000 } : {}),
+        });
+      for (const [handle, followers] of [
+        ["below", 4_999],
+        ["zero", 0],
+        ["ambiguous", null],
+        ["low_bucket", 4_900],
+        ["late_title", 4_999],
+      ]) {
+        await assert.rejects(collect(handle), (error) => {
+          assert.deepEqual(
+            error.result,
+            followers === null
+              ? { outcome: "followers_unverified" }
+              : { outcome: "below_follower_minimum", followers },
+          );
+          return true;
+        });
+        const profile = context
+          .pages()
+          .find((page) => page.url() === `${origin}/${handle}/`);
+        assert.equal(await profile.evaluate(() => window.gridWork), 0);
+        assert.ok(!visited.includes(`/${handle}/reels/`));
+      }
+      for (const [handle, followers] of [
+        ["threshold", 5_000],
+        ["high_bucket", 5_100],
+      ]) {
+        const result = await collect(handle);
+        assert.equal(result.followers, followers);
+        assert.equal(result.items[0].id, "gate_post");
+        assert.ok(visited.includes(`/${handle}/reels/`));
+      }
+      assert.equal((await collect("below", false)).followers, 4_999);
+      assert.ok(visited.includes("/below/reels/"));
+    } finally {
+      await Promise.all([browser?.close(), server.close()]);
+    }
+  },
+);

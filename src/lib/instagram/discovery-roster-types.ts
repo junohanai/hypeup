@@ -6,6 +6,7 @@ export const DISCOVERY_ROSTER_SOURCES = [
   "hxe_rini",
 ] as const;
 export const DISCOVERY_ROSTER_PAGE_SIZE = 25;
+export const DISCOVERY_ROSTER_MIN_FOLLOWERS = 5_000;
 export const DISCOVERY_ROSTER_FOLLOWING_LIMIT = 2_000;
 export const DISCOVERY_ROSTER_FOLLOWING_SCAN_MS = 68_000;
 

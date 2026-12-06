@@ -7,8 +7,8 @@ import {
   runRosterScheduler,
 } from "./run-lens-discovery-roster.mjs";
 
-test("roster tick claims one task, reuses known metrics, and pauses on lost access", async () => {
-  const server = await createServer({
+function createTickTestServer() {
+  return createServer({
     configFile: false,
     envDir: false,
     resolve: {
@@ -16,6 +16,10 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
     },
     server: { middlewareMode: true, ws: false, watch: null },
   });
+}
+
+test("roster tick claims one task, reuses known metrics, and pauses on lost access", async () => {
+  const server = await createTickTestServer();
   try {
     const { executeDiscoveryRosterTick, authorizedDiscoveryRosterTick } =
       await server.ssrLoadModule(
@@ -46,7 +50,7 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
     };
     const target = { ...source, kind: "lookup", username: "example" };
     const metrics = {
-      followers: 100,
+      followers: 5_000,
       posts: 4,
       collected: 1,
       likes: 3,
@@ -178,7 +182,7 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
       source: "browser",
       username: "example",
       avatarUrl: null,
-      followers: 100,
+      followers: 5_000,
       following: null,
       mediaCount: 4,
       items: [],
@@ -217,6 +221,196 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
       { state: "unconfigured" },
     );
     assert.deepEqual(calls.at(-1), ["claim", false]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("roster batch gates cached and live lookups at 5,000 without publishing or clearing skipped analyses", async (t) => {
+  const server = await createTickTestServer();
+  try {
+    const { executeDiscoveryRosterTick } = await server.ssrLoadModule(
+      "/src/lib/instagram/discovery-roster-tick.server.ts",
+    );
+    const { DISCOVERY_ROSTER_MIN_FOLLOWERS } = await server.ssrLoadModule(
+      "/src/lib/instagram/discovery-roster-types.ts",
+    );
+    assert.equal(DISCOVERY_ROSTER_MIN_FOLLOWERS, 5_000);
+    const target = {
+      runId: "one",
+      kind: "lookup",
+      username: "example",
+      leaseId: "lease",
+      attempts: 1,
+    };
+    const analyzedAt = "2026-12-06T12:00:00.000Z";
+    const minimumMessage = "팔로워 5,000명 미만이라 건너뛰었어요.";
+    const unverifiedMessage = "팔로워 수를 확인하지 못해 건너뛰었어요.";
+    const saved = (followers) => ({
+      metrics: {
+        followers,
+        posts: 4,
+        collected: 2,
+        likes: 3,
+        comments: 0,
+        views: null,
+        analysisCoverage: 0.5,
+      },
+      analyzedAt,
+    });
+    const result = (followers) => ({
+      source: "browser",
+      username: target.username,
+      followers,
+      avatarUrl: null,
+      following: null,
+      mediaCount: 4,
+      items: [],
+      reelsUnavailable: false,
+    });
+
+    async function check({ cache = [], browserOutcome, permit = true }) {
+      let reads = 0;
+      const calls = [];
+      let finished;
+      const tick = await executeDiscoveryRosterTick({
+        configured: true,
+        claim: async () => target,
+        async cachedMetrics(username) {
+          calls.push(["cache", username]);
+          return cache[reads++] ?? null;
+        },
+        async claimAnalysis(...args) {
+          calls.push(["claim", ...args]);
+          return permit;
+        },
+        async releaseAnalysis(...args) {
+          calls.push(["release", ...args]);
+        },
+        async mainRestricted() {
+          calls.push(["main-restriction"]);
+          return false;
+        },
+        async browser(...args) {
+          calls.push(["browser", ...args]);
+          return browserOutcome;
+        },
+        async finish(claimed, outcome, publication) {
+          finished = [claimed, outcome, publication];
+          return true;
+        },
+        now: () => analyzedAt,
+      });
+      assert.deepEqual(tick, { state: "processed", kind: "lookup" });
+      return { calls, finished };
+    }
+
+    await t.test(
+      "cached below-minimum, zero, and missing counts stop before taking a browser lease",
+      async () => {
+        for (const [followers, message] of [
+          [4_999, minimumMessage],
+          [0, minimumMessage],
+          [null, unverifiedMessage],
+          [-1, unverifiedMessage],
+          [4_999.5, unverifiedMessage],
+        ]) {
+          assert.deepEqual(await check({ cache: [saved(followers)] }), {
+            calls: [["cache", "example"]],
+            finished: [target, { state: "skipped", message }, undefined],
+          });
+        }
+        // A concurrent manual lookup can finish between the first cache read
+        // and the failed refresh-lease attempt. Apply the same gate to its data.
+        const independentlyCached = await check({
+          cache: [null, saved(4_999)],
+          permit: false,
+        });
+        assert.deepEqual(independentlyCached, {
+          calls: [
+            ["cache", "example"],
+            ["main-restriction"],
+            ["claim", "example", "lease", false],
+            ["cache", "example"],
+          ],
+          finished: [
+            target,
+            { state: "skipped", message: minimumMessage },
+            undefined,
+          ],
+        });
+      },
+    );
+
+    await t.test(
+      "worker early skips and stale found results cannot publish or clear previous metrics",
+      async () => {
+        for (const [browserOutcome, message] of [
+          [
+            { state: "ready", outcome: "below_follower_minimum", followers: 0 },
+            minimumMessage,
+          ],
+          [
+            {
+              state: "ready",
+              outcome: "below_follower_minimum",
+              followers: 4_999,
+            },
+            minimumMessage,
+          ],
+          [
+            { state: "ready", outcome: "followers_unverified" },
+            unverifiedMessage,
+          ],
+          [
+            { state: "ready", outcome: "found", result: result(4_999) },
+            minimumMessage,
+          ],
+          [
+            { state: "ready", outcome: "found", result: result(null) },
+            unverifiedMessage,
+          ],
+        ]) {
+          assert.deepEqual(await check({ browserOutcome }), {
+            calls: [
+              ["cache", "example"],
+              ["main-restriction"],
+              ["claim", "example", "lease", false],
+              ["browser", "lookup", "example"],
+              ["release", "example", "lease", false],
+            ],
+            finished: [target, { state: "skipped", message }, undefined],
+          });
+        }
+      },
+    );
+
+    await t.test(
+      "an exact 5,000 can reuse or publish the ordinary analysis",
+      async () => {
+        const cached = saved(5_000);
+        assert.deepEqual(await check({ cache: [cached] }), {
+          calls: [["cache", "example"]],
+          finished: [
+            target,
+            {
+              state: "done",
+              ...cached,
+              message: "24시간 이내 분석을 재사용했어요.",
+            },
+            undefined,
+          ],
+        });
+        const fresh = result(5_000);
+        const { finished, calls } = await check({
+          browserOutcome: { state: "ready", outcome: "found", result: fresh },
+        });
+        assert.equal(finished[1].state, "done");
+        assert.equal(finished[1].metrics.followers, 5_000);
+        assert.deepEqual(finished[2], { kind: "public", result: fresh });
+        assert.deepEqual(calls.at(-1), ["release", "example", "lease", false]);
+      },
+    );
   } finally {
     await server.close();
   }

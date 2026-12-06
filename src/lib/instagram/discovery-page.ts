@@ -42,6 +42,31 @@ const viewCountLabel = new RegExp(
   String.raw`^(?:${metricLabels.views.source})(?:\s*[:：]?\s*\d[\d,.]*(?:\s*[kmb천만억])?)$|^\d[\d,.]*(?:\s*[kmb천만억])?\s*(?:${metricLabels.views.source})$`,
   "i",
 );
+const followerAmount = String.raw`\d+(?:,\d{3})*(?:\.(\d+))?\s*([kmb천만억])?`;
+const followerName = /(?:followers?|팔로워)/i;
+const labeledFollowerAmount = new RegExp(
+  String.raw`^(?:${followerName.source}\s*[:：]?\s*${followerAmount}(?:명)?|${followerAmount}(?:명)?\s*${followerName.source})$`,
+  "i",
+);
+const bareFollowerAmount = new RegExp(`^${followerAmount}$`, "i");
+const followerUnits: Record<string, number> = {
+  k: 1_000,
+  m: 1_000_000,
+  b: 1_000_000_000,
+  천: 1_000,
+  만: 10_000,
+  억: 100_000_000,
+};
+
+type FollowerGateOutcome =
+  | { outcome: "followers_unverified" }
+  | { outcome: "below_follower_minimum"; followers: number };
+
+export class InstagramFollowerGate extends Error {
+  constructor(readonly result: FollowerGateOutcome) {
+    super(result.outcome);
+  }
+}
 
 export class InstagramPageUnavailable extends Error {
   readonly status: Exclude<PageStatus, "ok">;
@@ -339,6 +364,157 @@ async function readProfile(page: Page) {
     mediaCount: posts?.count ?? null,
     totalApproximate: posts?.approximate ?? false,
   };
+}
+
+async function readFollowerEvidence(page: Page, deadline: number) {
+  return page.locator("body").evaluate(
+    (body, labeledAmount) => {
+      const header =
+        body.querySelector("main header") ?? body.querySelector("header");
+      const main = body.querySelector("main");
+      const labeled = new RegExp(labeledAmount, "i");
+      const evidence = new Set<string>();
+      const add = (value: string | null | undefined, bare = false) => {
+        const text = value?.replace(/\s+/g, " ").trim();
+        if (text && text.length <= 72 && (bare || labeled.test(text)))
+          evidence.add(text);
+      };
+      const visible = (element: HTMLElement) => {
+        const rect = element.getBoundingClientRect();
+        if (!(
+          rect.width &&
+          rect.height &&
+          rect.bottom > 0 &&
+          rect.top < innerHeight
+        ))
+          return false;
+        for (
+          let node: HTMLElement | null = element;
+          node;
+          node = node.parentElement
+        ) {
+          const style = getComputedStyle(node);
+          if (
+            style.display === "none" ||
+            style.visibility !== "visible" ||
+            Number(style.opacity) === 0
+          )
+            return false;
+          if (node === body) break;
+        }
+        return true;
+      };
+      const current = location.pathname.replace(/\/$/, "");
+      for (const scope of [header, main]) {
+        if (!scope) continue;
+        for (const node of scope.querySelectorAll<HTMLElement>(
+          'a, button, [role="link"], [role="button"], [title], [aria-label]',
+        )) {
+          if (
+            node instanceof HTMLAnchorElement &&
+            /^\/(?:[\w.]+\/)?(?:p|reel|reels)\//i.test(node.pathname)
+          )
+            continue;
+          const text = node.innerText;
+          const aria = node.getAttribute("aria-label");
+          const title = node.getAttribute("title");
+          const named = [text, aria, title].some((value) =>
+            Boolean(value && labeled.test(value.replace(/\s+/g, " ").trim())),
+          );
+          const isCountControl =
+            (node instanceof HTMLAnchorElement &&
+              node.origin === location.origin &&
+              node.pathname.replace(/\/$/, "") === `${current}/followers`) ||
+            named;
+          if (!isCountControl || !visible(node)) continue;
+          add(title, true);
+          for (const child of node.querySelectorAll<HTMLElement>("[title]"))
+            if (visible(child)) add(child.title, true);
+          add(aria);
+          add(text, isCountControl);
+        }
+        // Outside a semantic header, only a whole labeled control/attribute
+        // qualifies, never combined main text (which can contain creator bios).
+        if (scope === header) add((header as HTMLElement).innerText);
+        if (evidence.size) break;
+      }
+      return [...evidence];
+    },
+    labeledFollowerAmount.source,
+    { timeout: timeLeft(deadline, 575) },
+  );
+}
+
+function followerEvidence(text: string) {
+  const amount = text
+    .replace(followerName, "")
+    .replace(/^\s*[:：]\s*/, "")
+    .replace(/명\s*$/, "")
+    .trim();
+  const match = bareFollowerAmount.exec(amount);
+  if (!match) return null;
+  const [, decimals, suffix] = match;
+  if (!suffix && decimals) return null;
+  const count = readUiCount(amount);
+  if (count === null) return null;
+  return {
+    count,
+    step: suffix
+      ? Math.max(
+          1,
+          Math.ceil(
+            followerUnits[suffix.toLowerCase()] / 10 ** (decimals?.length ?? 0),
+          ),
+        )
+      : 0,
+  };
+}
+
+async function verifyFollowerMinimum(
+  page: Page,
+  url: string,
+  deadline: number,
+  minimum: number,
+) {
+  const verifyUntil = Math.min(deadline, Date.now() + 1_400);
+  while (Date.now() + 35 < verifyUntil) {
+    const values = await (async () => {
+      await assertPublicPage(page, url, verifyUntil);
+      return readFollowerEvidence(page, verifyUntil);
+    })().catch((error: unknown) => {
+      if (!(error instanceof errors.TimeoutError)) throw error;
+      return [];
+    });
+    assertPublicLocation(page, url);
+    const samples = values
+      .map(followerEvidence)
+      .filter((item) => item !== null);
+    const exact = samples.filter(({ step }) => step === 0);
+    const evidence = exact.length ? exact : samples;
+    // Allow any common rounding direction, up to one displayed unit. If
+    // that interval touches both sides (e.g. 5K), only exact data can decide.
+    const pass =
+      evidence.length &&
+      evidence.every(
+        ({ count, step }) => count - Math.max(0, step - 1) >= minimum,
+      );
+    const fail =
+      evidence.length &&
+      evidence.every(
+        ({ count, step }) => count + Math.max(0, step - 1) < minimum,
+      );
+    if (pass || fail) {
+      const { count } = evidence[0];
+      if (pass) return count;
+      throw new InstagramFollowerGate({
+        outcome: "below_follower_minimum",
+        followers: count,
+      });
+    }
+    if (Date.now() + 35 < verifyUntil)
+      await page.waitForTimeout(timeLeft(verifyUntil, 175));
+  }
+  throw new InstagramFollowerGate({ outcome: "followers_unverified" });
 }
 
 export async function verifyDiscoveryAccount(
@@ -1032,6 +1208,7 @@ export async function readPublicInstagramPages(
     stopOnRestriction?: boolean;
     onProgress?: DiscoveryProgressListener;
     scanBudgetMs?: number;
+    minimumFollowers?: number;
   },
 ): Promise<DiscoveryResult> {
   const base = instagramProfileUrl(username);
@@ -1045,6 +1222,15 @@ export async function readPublicInstagramPages(
     deadline,
     onProgress,
   );
+  const checkedFollowers =
+    options?.minimumFollowers === undefined
+      ? null
+      : await verifyFollowerMinimum(
+          profilePage,
+          base,
+          deadline,
+          options.minimumFollowers,
+        );
   const found = new Set<string>();
   const measured = new Set<string>();
   onProgress?.({
@@ -1132,7 +1318,7 @@ export async function readPublicInstagramPages(
   const mediaTotal =
     refreshed && refreshed.mediaCount !== null ? refreshed : initial;
   const counts = {
-    followers: refreshed?.followers ?? initial.followers,
+    followers: checkedFollowers ?? refreshed?.followers ?? initial.followers,
     following: refreshed?.following ?? initial.following,
     mediaCount: mediaTotal.mediaCount,
     avatarUrl: refreshed?.avatarUrl ?? initial.avatarUrl,

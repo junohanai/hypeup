@@ -17,7 +17,10 @@ import {
   getDiscoveryWorkerSnapshot,
 } from "./discovery-worker-state.server";
 import type { DiscoveryAdminStatus } from "./discovery-admin-types";
-import { DISCOVERY_ROSTER_FOLLOWING_LIMIT } from "./discovery-roster-types";
+import {
+  DISCOVERY_ROSTER_FOLLOWING_LIMIT,
+  DISCOVERY_ROSTER_MIN_FOLLOWERS,
+} from "./discovery-roster-types";
 
 type DiscoveryBrowserConfig = { name: string; viewer: string };
 type BatchDiscoveryJob = "probe" | "lookup" | "following";
@@ -100,6 +103,19 @@ const responseSchema = z.union([
   z.object({
     state: z.literal("ready"),
     outcome: z.enum(["private", "unavailable"]).optional(),
+  }),
+  z.object({
+    state: z.literal("ready"),
+    outcome: z.literal("below_follower_minimum"),
+    followers: z
+      .number()
+      .int()
+      .min(0)
+      .max(DISCOVERY_ROSTER_MIN_FOLLOWERS - 1),
+  }),
+  z.object({
+    state: z.literal("ready"),
+    outcome: z.literal("followers_unverified"),
   }),
   z.object({
     state: z.enum([
@@ -227,6 +243,7 @@ async function runDiscoveryBrowser(
   const leaseId = randomUUID();
   const started = Date.now();
   const streaming = job === "lookup" && Boolean(onProgress);
+  const gatedBatchLookup = batch && job === "lookup";
   // Only source lists get a longer window for Instagram's lazy pages. Keep
   // it below the browser lease, scheduler request and Vercel function limits.
   const totalBudgetMs = streaming
@@ -287,7 +304,7 @@ async function runDiscoveryBrowser(
         job,
         config.viewer,
         username ?? "",
-        ...(streaming ? ["stream"] : []),
+        ...(gatedBatchLookup ? ["batch"] : streaming ? ["stream"] : []),
       ],
       cwd: base,
       stdout:
@@ -315,7 +332,11 @@ async function runDiscoveryBrowser(
     if (
       ("result" in outcome &&
         (job !== "lookup" || outcome.result.username !== username)) ||
-      ("following" in outcome && job !== "following")
+      ("following" in outcome && job !== "following") ||
+      ("outcome" in outcome &&
+        (outcome.outcome === "below_follower_minimum" ||
+          outcome.outcome === "followers_unverified") &&
+        !gatedBatchLookup)
     )
       return response;
     response = outcome;

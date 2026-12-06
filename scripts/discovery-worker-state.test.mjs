@@ -161,6 +161,7 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     const commands = [];
     globalThis.__testDiscoveryWorkerCommand = async ({ args }) => {
       const target = args[5];
+      assert.equal(args[6], "stream");
       commands.push(target);
       entered.resolve();
       await resume.promise;
@@ -258,6 +259,7 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
         operation: args[3],
         viewer: args[4],
         target: args[5],
+        mode: args[6],
       });
       if (args[3] === "probe") return reply({ state: "ready" });
       if (args[3] === "following") {
@@ -266,6 +268,14 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
         await finishBatch.promise;
         return reply(followed);
       }
+      if (args[5] === "below_minimum")
+        return reply({
+          state: "ready",
+          outcome: "below_follower_minimum",
+          followers: 4_999,
+        });
+      if (args[5] === "unverified")
+        return reply({ state: "ready", outcome: "followers_unverified" });
       return reply({ state: "restricted", retryAfterMs: 400_000 });
     };
     assert.deepEqual(await runBatchDiscoveryBrowser("probe"), {
@@ -294,7 +304,26 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
       finishBatch.resolve();
     }
     assert.deepEqual(await working, followed);
-    assert.ok((await getBatchDiscoveryBrowserStatus()).lastSuccessAt);
+    const lastScanned = (await getBatchDiscoveryBrowserStatus()).lastSuccessAt;
+    assert.ok(lastScanned);
+    await batchGapExpired();
+    assert.deepEqual(
+      await runBatchDiscoveryBrowser("lookup", "below_minimum"),
+      {
+        state: "ready",
+        outcome: "below_follower_minimum",
+        followers: 4_999,
+      },
+    );
+    await batchGapExpired();
+    assert.deepEqual(await runBatchDiscoveryBrowser("lookup", "unverified"), {
+      state: "ready",
+      outcome: "followers_unverified",
+    });
+    assert.equal(
+      (await getBatchDiscoveryBrowserStatus()).lastSuccessAt,
+      lastScanned,
+    );
     await batchGapExpired();
     assert.equal(
       (await runBatchDiscoveryBrowser("lookup", "other_target")).state,
@@ -310,18 +339,35 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
         operation: "probe",
         viewer: "batch_viewer",
         target: "",
+        mode: undefined,
       },
       {
         name: batchKey,
         operation: "following",
         viewer: "batch_viewer",
         target: "source_fixture",
+        mode: undefined,
+      },
+      {
+        name: batchKey,
+        operation: "lookup",
+        viewer: "batch_viewer",
+        target: "below_minimum",
+        mode: "batch",
+      },
+      {
+        name: batchKey,
+        operation: "lookup",
+        viewer: "batch_viewer",
+        target: "unverified",
+        mode: "batch",
       },
       {
         name: batchKey,
         operation: "lookup",
         viewer: "batch_viewer",
         target: "other_target",
+        mode: "batch",
       },
     ]);
     assert.equal((await snapshot()).state, "needs_login");

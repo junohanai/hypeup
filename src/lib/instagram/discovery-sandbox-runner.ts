@@ -7,17 +7,22 @@ import {
 } from "./discovery.ts";
 import {
   configureDiscoveryNetwork,
+  InstagramFollowerGate,
   InstagramPageUnavailable,
   readPublicInstagramPages,
   verifyDiscoveryAccount,
 } from "./discovery-page.ts";
 import { readDiscoveryFollowing } from "./discovery-following.ts";
-import { DISCOVERY_ROSTER_FOLLOWING_SCAN_MS } from "./discovery-roster-types.ts";
+import {
+  DISCOVERY_ROSTER_FOLLOWING_SCAN_MS,
+  DISCOVERY_ROSTER_MIN_FOLLOWERS,
+} from "./discovery-roster-types.ts";
 
 const [, , operation, account, target, mode] = process.argv;
 const viewer = normalizeInstagramHandle(account ?? "");
 const username = normalizeInstagramHandle(target ?? "");
 const streaming = operation === "lookup" && mode === "stream";
+const batchLookup = operation === "lookup" && mode === "batch";
 let lastStage: DiscoveryProgress["stage"] | undefined;
 let lastRetrying: boolean | undefined;
 let lastProgressAt = 0;
@@ -85,6 +90,9 @@ async function run() {
     }
     const result = await readPublicInstagramPages(context, username!, {
       stopOnRestriction: true,
+      ...(batchLookup
+        ? { minimumFollowers: DISCOVERY_ROSTER_MIN_FOLLOWERS }
+        : {}),
       ...(streaming
         ? {
             onProgress(progress: DiscoveryProgress) {
@@ -97,6 +105,9 @@ async function run() {
     });
     return { state: "ready", outcome: "found", result };
   } catch (error) {
+    if (batchLookup && error instanceof InstagramFollowerGate) {
+      return { state: "ready", ...error.result };
+    }
     if (error instanceof InstagramPageUnavailable) {
       if (error.status === "restricted") {
         return { state: "restricted", retryAfterMs: error.retryAfterMs };

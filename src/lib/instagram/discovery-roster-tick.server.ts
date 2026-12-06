@@ -6,6 +6,7 @@ import type { DiscoveryAnalysisPublication } from "./discovery-cache.server";
 import { summarizeDiscovery } from "./discovery-metrics";
 import {
   DISCOVERY_ROSTER_FOLLOWING_LIMIT,
+  DISCOVERY_ROSTER_MIN_FOLLOWERS,
   type RosterClaim,
   type RosterFinish,
   type RosterMetrics,
@@ -23,6 +24,8 @@ const workerMessages = {
 
 export type BatchBrowserOutcome =
   | { state: "ready"; outcome: "found"; result: DiscoveryResult }
+  | { state: "ready"; outcome: "below_follower_minimum"; followers: number }
+  | { state: "ready"; outcome: "followers_unverified" }
   | {
       state: "ready";
       outcome: "following";
@@ -103,12 +106,16 @@ export function authorizedDiscoveryRosterTick(
   });
 }
 
+function countOrNull(count: number | null) {
+  return count !== null && Number.isSafeInteger(count) && count >= 0
+    ? count
+    : null;
+}
+
 export function toDiscoveryRosterMetrics(
   result: DiscoveryResult,
 ): RosterMetrics {
   const summary = summarizeDiscovery(result);
-  const countOrNull = (count: number | null) =>
-    count !== null && Number.isSafeInteger(count) && count >= 0 ? count : null;
   return {
     followers: countOrNull(result.followers),
     posts: countOrNull(result.mediaCount),
@@ -117,6 +124,23 @@ export function toDiscoveryRosterMetrics(
     comments: countOrNull(summary.comments.total),
     views: countOrNull(summary.views.total),
     analysisCoverage: summary.analysisCoverage?.share ?? null,
+  };
+}
+
+function unverifiedFollowers(): RosterFinish {
+  return {
+    state: "skipped",
+    message: "팔로워 수를 확인하지 못해 건너뛰었어요.",
+  };
+}
+
+function followerGate(count: number | null): RosterFinish | null {
+  const followers = countOrNull(count);
+  if (followers === null) return unverifiedFollowers();
+  if (followers >= DISCOVERY_ROSTER_MIN_FOLLOWERS) return null;
+  return {
+    state: "skipped",
+    message: `팔로워 ${DISCOVERY_ROSTER_MIN_FOLLOWERS.toLocaleString("ko-KR")}명 미만이라 건너뛰었어요.`,
   };
 }
 
@@ -177,11 +201,12 @@ export async function executeDiscoveryRosterTick(
     };
   }
 
-  const reuse = (cached: StoredMetrics): RosterFinish => ({
-    state: "done",
-    ...cached,
-    message: "24시간 이내 분석을 재사용했어요.",
-  });
+  const reuse = (cached: StoredMetrics): RosterFinish =>
+    followerGate(cached.metrics.followers) ?? {
+      state: "done",
+      ...cached,
+      message: "24시간 이내 분석을 재사용했어요.",
+    };
 
   const busy = (): RosterFinish => ({
     state: "retry",
@@ -203,12 +228,19 @@ export async function executeDiscoveryRosterTick(
     }
     if (claimed.kind === "following" && read.outcome === "following")
       return followingOutcome(read.following);
+    if (claimed.kind === "lookup") {
+      if (read.outcome === "followers_unverified") return unverifiedFollowers();
+      if (read.outcome === "below_follower_minimum")
+        return followerGate(read.followers) ?? unverifiedFollowers();
+    }
     if (
       claimed.kind === "lookup" &&
       read.outcome === "found" &&
       read.result.username === claimed.username &&
       (read.result.source === "browser" || read.result.source === "api")
     ) {
+      const skip = followerGate(read.result.followers);
+      if (skip) return skip;
       const result = {
         state: "done" as const,
         metrics: toDiscoveryRosterMetrics(read.result),
