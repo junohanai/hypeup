@@ -12,12 +12,14 @@ import {
   ArrowRight,
   ArrowUpRight,
   Camera,
-  ListOrdered,
   LoaderCircle,
+  Plus,
   RefreshCw,
   Search,
+  X,
 } from "lucide-react";
 import { ExplorerAnalysisProgress } from "@/components/explorer-analysis-progress";
+import { ExplorerBatch } from "@/components/explorer-batch";
 import {
   AddToComparison,
   ExplorerCompareLink,
@@ -26,6 +28,7 @@ import {
 import { ExplorerPerformance } from "@/components/explorer-performance";
 import { LogoMark, Wordmark } from "@/components/logo";
 import { LENS_PUBLIC_ORIGIN } from "@/lib/hypeup/public-origin";
+import { getExplorerBatchCache } from "@/lib/instagram/discovery-batch-api";
 import type { DiscoveryRecentCreator } from "@/lib/instagram/discovery-gallery";
 import { getExplorerGallery } from "@/lib/instagram/discovery-gallery-api";
 import { summarizeDiscovery } from "@/lib/instagram/discovery-metrics";
@@ -161,6 +164,8 @@ function Explore({
     null,
   );
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchDraft, setBatchDraft] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const busy = requestKind !== null;
   const hasResult = response?.ok === true;
@@ -179,7 +184,7 @@ function Explore({
 
   async function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (request.current) return;
+    if (request.current || batchOpen) return;
     const username = normalizeInstagramHandle(input);
     if (!username) {
       setResponse({
@@ -190,6 +195,11 @@ function Explore({
     }
     event.currentTarget.querySelector("input")?.blur();
     await lookup(username, "search");
+  }
+
+  function toggleBatch() {
+    if (!batchOpen && batchDraft === null) setBatchDraft(input);
+    setBatchOpen(!batchOpen);
   }
 
   async function lookup(username: string, kind: "search" | "refresh") {
@@ -249,14 +259,6 @@ function Explore({
           <Wordmark />
         </Link>
         <div className="explorer-masthead-actions">
-          <Link
-            to="/explore/batch"
-            search={response?.ok ? { creators: response.result.username } : {}}
-            className="explorer-link explorer-batch-nav"
-            preload={false}
-          >
-            <ListOrdered className="size-4" aria-hidden /> 연속 조회
-          </Link>
           {creator ? (
             <Link
               to="/explore"
@@ -272,6 +274,7 @@ function Explore({
               className="explorer-link"
               disabled={busy}
               onClick={() => {
+                setBatchOpen(false);
                 setResponse(null);
                 setInput("");
                 void router.invalidate({
@@ -327,12 +330,28 @@ function Explore({
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}
+                disabled={batchOpen}
                 required
               />
             </label>
             <button
-              type="submit"
+              type="button"
+              className="explorer-search-batch-button"
+              aria-label={batchOpen ? "연속 조회 닫기" : "연속 조회 열기"}
+              aria-controls="explorer-inline-batch"
+              aria-expanded={batchOpen}
               disabled={busy}
+              onClick={toggleBatch}
+            >
+              {batchOpen ? (
+                <X size={19} aria-hidden="true" />
+              ) : (
+                <Plus size={20} aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="submit"
+              disabled={busy || batchOpen}
               className="explorer-search-button"
             >
               {busy ? (
@@ -348,6 +367,15 @@ function Explore({
             <div className="explorer-search-art" aria-hidden />
           ) : null}
         </section>
+        <div
+          id="explorer-inline-batch"
+          className="explorer-inline-batch"
+          hidden={!batchOpen}
+        >
+          {batchDraft !== null ? (
+            <InlineBatch initialDraft={batchDraft} visible={batchOpen} />
+          ) : null}
+        </div>
 
         {showExpired ? (
           <p className="explorer-search-error" role="status">
@@ -370,7 +398,7 @@ function Explore({
             result={response.result}
             analysis={response.analysis}
             animateOverview={animateOverview}
-            busy={busy}
+            busy={busy || batchOpen}
             refreshing={requestKind === "refresh"}
             refreshError={refreshError}
             onRefresh={() => void lookup(response.result.username, "refresh")}
@@ -397,6 +425,53 @@ function Explore({
         <ExplorerAnalysisProgress title={stageTitle} fill={stage.fill} />
       ) : null}
     </div>
+  );
+}
+
+function InlineBatch({
+  initialDraft,
+  visible,
+}: {
+  initialDraft: string;
+  visible: boolean;
+}) {
+  const [batch, setBatch] = useState<{
+    selection: string;
+    initial: SavedAnalysis[];
+  }>({
+    selection: "",
+    initial: [],
+  });
+  const preflight = useRef<AbortController | null>(null);
+
+  useEffect(() => () => preflight.current?.abort(), []);
+
+  async function loadSelection(usernames: string[]) {
+    preflight.current?.abort();
+    const controller = new AbortController();
+    preflight.current = controller;
+    try {
+      const initial = usernames.length
+        ? await getExplorerBatchCache({
+            data: { usernames },
+            signal: controller.signal,
+          })
+        : [];
+      if (!controller.signal.aborted)
+        setBatch({ selection: usernames.join(","), initial });
+    } finally {
+      if (preflight.current === controller) preflight.current = null;
+    }
+  }
+
+  return (
+    <ExplorerBatch
+      {...batch}
+      embedded
+      visible={visible}
+      initialDraft={initialDraft}
+      onSelectionChange={loadSelection}
+    />
   );
 }
 
@@ -522,76 +597,9 @@ function ExplorerResults({
         summary={summary}
         {...controls}
       />
-      <DiscoveryTransparency summary={summary} />
       <ExplorerPerformance result={result} />
       <ContentDetails result={result} />
     </div>
-  );
-}
-
-function DiscoveryTransparency({
-  summary,
-}: {
-  summary: ReturnType<typeof summarizeDiscovery>;
-}) {
-  const { transparency, collected } = summary;
-  if (!transparency) return null;
-
-  const metrics = [
-    ["likes", "좋아요 수 미확인"],
-    ["comments", "댓글 수 미확인"],
-  ] as const;
-
-  return (
-    <section
-      id="explorer-transparency"
-      className="explorer-transparency"
-      aria-labelledby="explorer-transparency-title"
-    >
-      <div className="explorer-section-heading">
-        <h2 id="explorer-transparency-title">인플루언서 투명성</h2>
-        <p>
-          {transparency.profilePosts !== null
-            ? `프로필 게시물 ${integer.format(transparency.profilePosts)}개 · `
-            : ""}
-          분석한 콘텐츠 {integer.format(collected)}개
-        </p>
-      </div>
-      <dl className="explorer-transparency-grid">
-        {metrics.map(([key, label]) => {
-          const { share, unmeasured } = transparency[key];
-          return (
-            <div
-              key={key}
-              data-metric={key}
-              className="explorer-transparency-stat"
-            >
-              <dt>{label}</dt>
-              <dd>
-                <div className="explorer-transparency-reading">
-                  <strong aria-hidden={share === null}>
-                    {share === null ? "—" : formatReactionRate(share)}
-                  </strong>
-                  <span>
-                    {collected
-                      ? `${integer.format(collected)}개 중 ${integer.format(unmeasured)}개`
-                      : "확인한 콘텐츠 없음"}
-                  </span>
-                </div>
-                {share !== null ? (
-                  <div className="explorer-transparency-track" aria-hidden>
-                    <span style={{ width: `${share * 100}%` }} />
-                  </div>
-                ) : null}
-              </dd>
-            </div>
-          );
-        })}
-      </dl>
-      <p className="explorer-coverage">
-        수집 누락과 수치 숨김은 구분할 수 없어요.
-      </p>
-    </section>
   );
 }
 

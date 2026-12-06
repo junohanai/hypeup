@@ -1,4 +1,4 @@
-import type { DiscoveryResult } from "./discovery";
+import type { DiscoveryItem, DiscoveryResult } from "./discovery";
 
 export type DiscoveryPerformanceKind = "all" | "post" | "reel";
 
@@ -23,6 +23,7 @@ export type DiscoveryPerformance = {
 };
 
 export const MIN_OUTLIER_SAMPLE = 8;
+export const MIN_ACTIVE_CONTENT_SAMPLE = 10;
 
 function knownCount(value: number | null): value is number {
   return value !== null && Number.isSafeInteger(value) && value >= 0;
@@ -139,5 +140,146 @@ export function summarizeDiscoveryPerformance(
         ? null
         : divide(reactionTotal, BigInt(ropSample) * BigInt(followers)),
     ropSample,
+  };
+}
+
+type ActiveRates = {
+  commentsPerThousandViews: number | null;
+  commentsPerHundredLikes: number | null;
+};
+
+type ActiveContent = ActiveRates & { item: DiscoveryItem; score: number };
+
+function commentRate(
+  comments: number | null,
+  base: number | null,
+  scale: number,
+) {
+  return knownCount(comments) && knownCount(base) && base > 0
+    ? (comments / base) * scale
+    : null;
+}
+
+function activeRates(item: DiscoveryItem): ActiveRates {
+  return {
+    commentsPerThousandViews:
+      item.kind === "reel"
+        ? commentRate(item.comments, item.views, 1_000)
+        : null,
+    commentsPerHundredLikes: commentRate(item.comments, item.likes, 100),
+  };
+}
+
+function median(values: number[]) {
+  if (!values.length) return null;
+  values.sort((a, b) => a - b);
+  return (
+    (values[Math.floor((values.length - 1) / 2)] +
+      values[Math.floor(values.length / 2)]) /
+    2
+  );
+}
+
+export function summarizeDiscoveryActiveRates(items: readonly DiscoveryItem[]) {
+  const views: number[] = [];
+  const likes: number[] = [];
+  for (const item of items) {
+    const rates = activeRates(item);
+    if (rates.commentsPerThousandViews !== null)
+      views.push(rates.commentsPerThousandViews);
+    if (rates.commentsPerHundredLikes !== null)
+      likes.push(rates.commentsPerHundredLikes);
+  }
+  return {
+    commentsPerThousandViews: median(views),
+    commentsPerHundredLikes: median(likes),
+    viewSample: views.length,
+    likeSample: likes.length,
+  };
+}
+
+// Twice the zero-based rank. Ties share the midpoint of their rank positions.
+function midranks(values: number[]) {
+  const order = values
+    .map((_, index) => index)
+    .sort((a, b) => values[a] - values[b]);
+  const ranks = Array<number>(values.length);
+  for (let start = 0; start < order.length;) {
+    let end = start + 1;
+    while (end < order.length && values[order[end]] === values[order[start]])
+      end++;
+    for (let index = start; index < end; index++)
+      ranks[order[index]] = start + end - 1;
+    start = end;
+  }
+  return ranks;
+}
+
+export function rankDiscoveryActiveContent(
+  result: DiscoveryResult,
+  kind: DiscoveryPerformanceKind = "all",
+): { collected: number; rankedCount: number; top: ActiveContent[] } {
+  const items = result.items.filter(
+    (item) => kind === "all" || item.kind === kind,
+  );
+  const collected = items.length;
+  if (result.source === "lens") return { collected, rankedCount: 0, top: [] };
+
+  const ranked = (["post", "reel"] as const).flatMap((cohort) => {
+    const rows = items.flatMap((item) => {
+      if (item.kind !== cohort) return [];
+      const { comments } = item;
+      const base = cohort === "reel" ? item.views : item.likes;
+      return knownCount(comments) && knownCount(base) && base > 0
+        ? [{ item, comments, base }]
+        : [];
+    });
+    if (
+      rows.length < MIN_ACTIVE_CONTENT_SAMPLE ||
+      !rows.some(({ comments }) => comments > 0)
+    )
+      return [];
+    if (
+      rows.every(
+        ({ comments, base }) =>
+          comments === rows[0].comments && base === rows[0].base,
+      )
+    )
+      return [];
+
+    const exposures = rows.map(({ base }) => base);
+    const damping = Math.max(1, (median([...exposures]) ?? 0) * 0.25);
+    const rateRank = midranks(
+      rows.map(({ comments, base }) => comments / (base + damping)),
+    );
+    const commentRank = midranks(rows.map(({ comments }) => comments));
+    const exposureRank = midranks(exposures);
+    const span = 2 * (rows.length - 1);
+
+    return rows.map(({ item, comments }, index) => ({
+      item,
+      comments,
+      intensity: rateRank[index] / span,
+      score:
+        (60 * rateRank[index] +
+          30 * commentRank[index] +
+          10 * exposureRank[index]) /
+        span,
+    }));
+  });
+
+  ranked.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.intensity - a.intensity ||
+      b.comments - a.comments ||
+      (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0),
+  );
+  return {
+    collected,
+    rankedCount: ranked.length,
+    top: ranked
+      .slice(0, Math.floor(ranked.length / 10))
+      .map(({ item, score }) => ({ item, score, ...activeRates(item) })),
   };
 }

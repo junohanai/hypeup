@@ -41,12 +41,43 @@
   margin-top: clamp(1.55rem, 4vw, 3rem);
 }
 
-.explorer-batch-workspace h2 {
+.explorer-batch-workspace :is(h2, h3) {
   color: var(--explorer-ink);
   font-size: clamp(1.3rem, 3vw, 1.75rem);
   font-weight: 735;
   line-height: 1.2;
   letter-spacing: -0.046em;
+}
+
+.explorer-batch-embedded {
+  padding: clamp(0.95rem, 3vw, 1.75rem);
+  border: 1px solid var(--explorer-rule);
+  border-radius: 0.55rem;
+  background: var(--explorer-sheet);
+}
+
+.explorer-batch-embedded .explorer-batch-main {
+  padding-bottom: 0;
+}
+
+.explorer-batch-embedded .explorer-batch-hero {
+  gap: 0.3rem;
+  padding-block: 0 0.8rem;
+}
+
+.explorer-batch-embedded .explorer-batch-hero h2 {
+  font-size: clamp(1.25rem, 3vw, 1.6rem);
+  font-weight: 735;
+  line-height: 1.2;
+  letter-spacing: -0.046em;
+}
+
+.explorer-batch-embedded .explorer-batch-workspace {
+  margin-top: 1rem;
+}
+
+.explorer-batch-embedded .explorer-batch-workspace :is(h2, h3) {
+  font-size: clamp(1rem, 2.4vw, 1.2rem);
 }
 
 .explorer-batch-entry form {
@@ -236,10 +267,8 @@
   display: grid;
   grid-template:
     "number info status remove" auto
-    ". report status ." auto / 1.65rem minmax(0, 1fr) minmax(
-      5.85rem,
-      auto
-    ) 2.75rem;
+    ". report status ." auto / 1.65rem minmax(0, 1fr) minmax(5.85rem, auto)
+    2.75rem;
   align-items: center;
   gap: 0.15rem 0.43rem;
   padding: 0.45rem 0.45rem 0.45rem 0.65rem;

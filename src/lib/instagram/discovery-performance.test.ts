@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { summarizeDiscoveryPerformance } from "./discovery-performance.ts";
+import {
+  rankDiscoveryActiveContent,
+  summarizeDiscoveryActiveRates,
+  summarizeDiscoveryPerformance,
+} from "./discovery-performance.ts";
 import type { DiscoveryItem, DiscoveryResult } from "./discovery.ts";
 
 function result(
@@ -27,6 +31,125 @@ function result(
     })),
   };
 }
+
+test("comment rates distinguish missing values and zero denominators from zero comments", () => {
+  const { items } = result([
+    { kind: "reel", views: 1_000, likes: 25, comments: 2 },
+    { kind: "reel", views: 2_000, likes: null, comments: 0 },
+    { kind: "reel", views: 0, likes: 0, comments: 1 },
+    { kind: "reel", views: 900, likes: 200, comments: null },
+    { kind: "post", views: 50, likes: 200, comments: 6 },
+  ]);
+  assert.deepEqual(summarizeDiscoveryActiveRates(items), {
+    commentsPerThousandViews: 1,
+    commentsPerHundredLikes: 5.5,
+    viewSample: 2,
+    likeSample: 2,
+  });
+  assert.deepEqual(summarizeDiscoveryActiveRates([]), {
+    commentsPerThousandViews: null,
+    commentsPerHundredLikes: null,
+    viewSample: 0,
+    likeSample: 0,
+  });
+});
+
+test("top 10% rewards sustained comment intensity over high reach or tiny samples", () => {
+  const reel = "reel" as const;
+  const data = result([
+    ...Array.from({ length: 8 }, (_, i) => ({
+      kind: reel,
+      views: 110_000 + i * 6_000,
+      likes: 1_000 + 25 * i,
+      comments: 17 + 2 * i,
+    })),
+    {
+      id: "CommentReel",
+      kind: reel,
+      views: 84_000,
+      likes: 2_000,
+      comments: 470,
+    },
+    {
+      id: "ViralReel",
+      kind: reel,
+      views: 1_300_000,
+      likes: 30_000,
+      comments: 90,
+    },
+    { id: "TinyReel", kind: reel, views: 2, likes: 1, comments: 1 },
+    {
+      id: "MissingViews",
+      kind: reel,
+      views: null,
+      likes: 3_000,
+      comments: 1_200,
+    },
+    ...Array.from({ length: 8 }, (_, i) => ({
+      likes: 2_200 + i * 110,
+      comments: 12 + 2 * i,
+    })),
+    { id: "CommentPost", likes: 3_700, comments: 290 },
+    { id: "ViralPost", likes: 48_000, comments: 70 },
+  ]);
+  const all = rankDiscoveryActiveContent(data);
+  assert.equal(all.collected, 22);
+  assert.equal(all.rankedCount, 21);
+  assert.deepEqual(all.top.map(({ item }) => item.id).sort(), [
+    "CommentPost",
+    "CommentReel",
+  ]);
+
+  const reels = rankDiscoveryActiveContent(data, "reel");
+  assert.equal(reels.collected, 12);
+  assert.equal(reels.rankedCount, 11);
+  assert.equal(reels.top.length, 1);
+  assert.equal(reels.top[0].item.id, "CommentReel");
+  assert.equal(reels.top[0].commentsPerThousandViews, (470 / 84_000) * 1_000);
+  assert.equal(reels.top[0].commentsPerHundredLikes, 23.5);
+
+  const posts = rankDiscoveryActiveContent(data, "post");
+  assert.equal(posts.rankedCount, 10);
+  assert.equal(posts.top[0].item.id, "CommentPost");
+  assert.equal(posts.top[0].commentsPerThousandViews, null);
+  assert.deepEqual(
+    rankDiscoveryActiveContent({ ...data, items: [...data.items].reverse() })
+      .top,
+    all.top,
+  );
+});
+
+test("do not rank portfolios, tiny format cohorts, zero-comment-only samples or identical rows", () => {
+  const examples = [
+    result(
+      Array.from({ length: 9 }, (_, i) => ({ likes: 12 + i, comments: 1 })),
+    ),
+    result(
+      Array.from({ length: 12 }, (_, i) => ({ likes: 12 + i, comments: 0 })),
+    ),
+    result(Array.from({ length: 12 }, () => ({ likes: 100, comments: 5 }))),
+    result(
+      Array.from({ length: 18 }, (_, i) =>
+        i < 9
+          ? { kind: "reel", views: 50 + i, comments: 2 }
+          : { kind: "post", likes: 10 + i, comments: 5 },
+      ),
+    ),
+    {
+      ...result(
+        Array.from({ length: 20 }, (_, i) => ({ likes: 12 + i, comments: 1 })),
+      ),
+      source: "lens" as const,
+    },
+  ];
+  for (const data of examples) {
+    assert.deepEqual(rankDiscoveryActiveContent(data), {
+      collected: data.items.length,
+      rankedCount: 0,
+      top: [],
+    });
+  }
+});
 
 test("calculate R7 distributions per field and count only complete pairs for ROP", () => {
   const report = summarizeDiscoveryPerformance(

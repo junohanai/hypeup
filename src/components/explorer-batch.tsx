@@ -70,19 +70,25 @@ function stageLabel(progress?: DiscoveryProgress) {
 export function ExplorerBatch({
   selection,
   initial,
-  initialNotice,
+  initialNotice = null,
+  initialDraft = "",
+  embedded = false,
+  visible = true,
   onSelectionChange,
 }: {
   selection: string;
   initial: readonly ComparisonResult[];
-  initialNotice: BatchInput | null;
+  initialNotice?: BatchInput | null;
+  initialDraft?: string;
+  embedded?: boolean;
+  visible?: boolean;
   onSelectionChange: (usernames: string[]) => Promise<void>;
 }) {
   const usernames = useMemo(
     () => (selection ? selection.split(",") : []),
     [selection],
   );
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft);
   const [notice, setNotice] = useState<BatchInput | null>(null);
   const [selectionError, setSelectionError] = useState(false);
   const [changing, setChanging] = useState(false);
@@ -109,9 +115,10 @@ export function ExplorerBatch({
         setRunningSelection((running) =>
           running === selection ? null : running,
         );
+        if (embedded) setPausedSelection(selection);
       }
     },
-    [selection],
+    [embedded, selection, visible],
   );
 
   const saved = useMemo(
@@ -267,26 +274,45 @@ export function ExplorerBatch({
     : onlyFailuresRemain
       ? "실패한 계정 다시 조회"
       : "조회 시작";
+  const Workspace = embedded ? "div" : "main";
+  const Title = embedded ? "h2" : "h1";
+  const Subheading = embedded ? "h3" : "h2";
 
   return (
-    <div className="creator-explorer explorer-batch min-h-dvh">
-      <header className="explorer-masthead explorer-width">
-        <Link to="/" aria-label="Lens 홈" className="explorer-wordmark">
-          <LogoMark className="size-8" />
-          <Wordmark />
-        </Link>
-        <Link to="/explore" className="explorer-link">
-          <ArrowLeft size={16} aria-hidden="true" /> 탐색으로
-        </Link>
-      </header>
+    <div
+      className={
+        embedded
+          ? "explorer-batch explorer-batch-embedded"
+          : "creator-explorer explorer-batch min-h-dvh"
+      }
+    >
+      {!embedded ? (
+        <header className="explorer-masthead explorer-width">
+          <Link to="/" aria-label="Lens 홈" className="explorer-wordmark">
+            <LogoMark className="size-8" />
+            <Wordmark />
+          </Link>
+          <Link to="/explore" className="explorer-link">
+            <ArrowLeft size={16} aria-hidden="true" /> 탐색으로
+          </Link>
+        </header>
+      ) : null}
 
-      <main className="explorer-width explorer-batch-main">
+      <Workspace
+        className={
+          embedded
+            ? "explorer-batch-main"
+            : "explorer-width explorer-batch-main"
+        }
+      >
         <section
           className="explorer-batch-hero"
           aria-labelledby="explorer-batch-heading"
         >
-          <p className="explorer-batch-kicker">Creator Explorer</p>
-          <h1 id="explorer-batch-heading">연속 조회</h1>
+          {!embedded ? (
+            <p className="explorer-batch-kicker">Creator Explorer</p>
+          ) : null}
+          <Title id="explorer-batch-heading">연속 조회</Title>
           <p>
             최대 다섯 계정을 목록에 담으세요. 저장된 결과가 없는 계정만 한 번에
             하나씩 조회해요.
@@ -298,7 +324,7 @@ export function ExplorerBatch({
             className="explorer-batch-entry"
             aria-labelledby="explorer-batch-add"
           >
-            <h2 id="explorer-batch-add">계정 추가</h2>
+            <Subheading id="explorer-batch-add">계정 추가</Subheading>
             <form onSubmit={addToQueue}>
               <label htmlFor="explorer-batch-input">
                 인스타그램 아이디 또는 프로필 링크
@@ -355,7 +381,7 @@ export function ExplorerBatch({
             aria-labelledby="explorer-batch-list"
           >
             <div className="explorer-batch-queue-heading">
-              <h2 id="explorer-batch-list">조회 목록</h2>
+              <Subheading id="explorer-batch-list">조회 목록</Subheading>
               {rows.length ? (
                 <button
                   type="button"
@@ -465,7 +491,7 @@ export function ExplorerBatch({
             )}
           </section>
         </div>
-      </main>
+      </Workspace>
     </div>
   );
 }

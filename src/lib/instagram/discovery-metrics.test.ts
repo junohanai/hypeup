@@ -52,11 +52,6 @@ test("count actual zeroes, exclude unconfirmed counts from averages, and use onl
     reactionSample: 2,
     totalReactions: 20,
     coverage: "partial",
-    transparency: {
-      profilePosts: 10,
-      likes: { unmeasured: 1, share: 1 / 4 },
-      comments: { unmeasured: 1, share: 1 / 4 },
-    },
   });
 });
 
@@ -73,7 +68,6 @@ test("unavailable data stays unavailable and zero followers does not produce a r
   assert.deepEqual(report.likes, { total: null, measured: 0 });
   assert.deepEqual(report.views, { total: null, measured: 0 });
   assert.equal(report.coverage, "portfolio");
-  assert.equal(report.transparency, null);
   assert.equal(
     summarizeDiscovery({ ...base, followers: 0, items: [post(1, 2, 0)] })
       .reactionsPerFollower,
@@ -83,46 +77,6 @@ test("unavailable data stays unavailable and zero followers does not produce a r
     summarizeDiscovery({ ...base, items: [post(1, 0, 0)] })
       .reactionsPerFollower,
     0,
-  );
-});
-
-test("transparency uses collected posts and reels, not the profile total", () => {
-  const report = summarizeDiscovery({
-    ...base,
-    source: "browser",
-    mediaCount: 20,
-    coverage: "partial",
-    items: [
-      post(1, 0, 0),
-      post(2, null, 3),
-      post(3, 100, null, 400),
-      post(4, null, 1, 1),
-    ],
-  });
-  assert.deepEqual(report.transparency, {
-    profilePosts: 20,
-    likes: { unmeasured: 2, share: 0.5 },
-    comments: { unmeasured: 1, share: 0.25 },
-  });
-});
-
-test("transparency distinguishes no sample, unavailable metrics and confirmed zeroes", () => {
-  assert.deepEqual(
-    summarizeDiscovery({ ...base, mediaCount: 0 }).transparency,
-    {
-      profilePosts: 0,
-      likes: { unmeasured: 0, share: null },
-      comments: { unmeasured: 0, share: null },
-    },
-  );
-  assert.deepEqual(
-    summarizeDiscovery({ ...base, mediaCount: null, items: [post(1, null, 0)] })
-      .transparency,
-    {
-      profilePosts: null,
-      likes: { unmeasured: 1, share: 1 },
-      comments: { unmeasured: 0, share: 0 },
-    },
   );
 });
 
