@@ -6,7 +6,6 @@ import {
 } from "playwright-core";
 import { env } from "@/lib/env.server";
 import {
-  DISCOVERY_LIMIT,
   instagramImageUrl,
   instagramProfileUrl,
   readLabeledCount,
@@ -18,6 +17,8 @@ import {
 type PageStatus = "ok" | "private" | "restricted" | "unavailable";
 const instagram = "https://www.instagram.com";
 const mediaPath = /^\/(?:[a-z0-9_.]+\/)?(p|reel)\/([\w-]+)\/?$/i;
+const gridLinks = "main a[href], article a[href]";
+const gridSettleMs = 650;
 const metricLabels = {
   likes: /likes?|좋아요/i,
   comments: /comments?|댓글/i,
@@ -30,10 +31,18 @@ export class InstagramPageUnavailable extends Error {
   }
 }
 
-async function openPublicPage(page: Page, url: string): Promise<void> {
+function timeLeft(deadline: number, maximum: number): number {
+  return Math.max(1, Math.min(maximum, deadline - Date.now()));
+}
+
+async function openPublicPage(
+  page: Page,
+  url: string,
+  deadline: number,
+): Promise<void> {
   const response = await page.goto(url, {
     waitUntil: "domcontentloaded",
-    timeout: 8_000,
+    timeout: timeLeft(deadline, 8_000),
   });
   if (response && [401, 403, 429].includes(response.status())) {
     throw new InstagramPageUnavailable("restricted");
@@ -44,9 +53,13 @@ async function openPublicPage(page: Page, url: string): Promise<void> {
       'header, main a[href*="/p/"], main a[href*="/reel/"], form input[name="password"]',
     )
     .first()
-    .waitFor({ state: "attached", timeout: 2_500 })
+    .waitFor({ state: "attached", timeout: timeLeft(deadline, 2_500) })
     .catch(() => undefined);
 
+  await assertPublicPage(page, url, deadline);
+}
+
+async function assertPublicPage(page: Page, url: string, deadline: number) {
   const landed = new URL(page.url());
   if (
     landed.origin !== instagram ||
@@ -58,14 +71,18 @@ async function openPublicPage(page: Page, url: string): Promise<void> {
   if (landed.pathname.replace(/\/$/, "") !== requestedPath) {
     throw new InstagramPageUnavailable("unavailable");
   }
-  const state = await page.locator("body").evaluate((body) => ({
-    text: (body as HTMLElement).innerText.slice(0, 18_000),
-    password: !!body.querySelector('form input[type="password"]'),
-    modal: Array.from(body.querySelectorAll('[role="dialog"]'))
-      .filter((dialog) => dialog.getBoundingClientRect().width > 0)
-      .map((dialog) => dialog.textContent ?? "")
-      .join("\n"),
-  }));
+  const state = await page.locator("body").evaluate(
+    (body) => ({
+      text: (body as HTMLElement).innerText.slice(0, 18_000),
+      password: !!body.querySelector('form input[type="password"]'),
+      modal: Array.from(body.querySelectorAll('[role="dialog"]'))
+        .filter((dialog) => dialog.getBoundingClientRect().width > 0)
+        .map((dialog) => dialog.textContent ?? "")
+        .join("\n"),
+    }),
+    undefined,
+    { timeout: timeLeft(deadline, 500) },
+  );
   if (
     /this account is private|이 계정은 비공개|비공개 계정/i.test(state.text)
   ) {
@@ -76,12 +93,13 @@ async function openPublicPage(page: Page, url: string): Promise<void> {
     /log in to (continue|see|view)|로그인하면.*볼 수|로그인하여|로그인이 필요/i.test(
       state.modal,
     ) ||
-    /challenge required|confirm you.re human|try again later|로그인하여 계속/i.test(
+    /challenge required|confirm you.re human|try again later|log in to (see|view|load) more|로그인하여 계속/i.test(
       state.text,
     )
   ) {
     throw new InstagramPageUnavailable("restricted");
   }
+  return state.text;
 }
 
 async function readProfile(page: Page) {
@@ -123,7 +141,7 @@ async function readProfile(page: Page) {
   };
 }
 
-async function readVisibleMetrics(anchor: Locator) {
+async function readVisibleMetrics(anchor: Locator, deadline: number) {
   const entries = await anchor.evaluate(
     (node) => {
       const anchor = node as HTMLElement;
@@ -176,7 +194,7 @@ async function readVisibleMetrics(anchor: Locator) {
       };
     },
     undefined,
-    { timeout: 500 },
+    { timeout: timeLeft(deadline, 500) },
   );
   const read = (label: RegExp) => {
     for (const atom of entries.labels) {
@@ -202,65 +220,164 @@ async function readVisibleMetrics(anchor: Locator) {
   };
 }
 
-async function readGrid(page: Page, isReels: boolean, deadline: number) {
-  const items = new Map<string, DiscoveryItem>();
-  for (
-    let pass = 0;
-    pass < 4 && items.size < DISCOVERY_LIMIT && Date.now() < deadline;
-    pass++
-  ) {
-    const hrefs = await page
-      .locator("main a[href], article a[href]")
-      .evaluateAll((links) =>
-        links
-          .map((link) => link.getAttribute("href"))
-          .filter((href): href is string => href !== null),
-      );
-    for (const href of new Set(hrefs)) {
-      if (items.size >= DISCOVERY_LIMIT || Date.now() >= deadline) break;
-      const path = href.startsWith(`${instagram}/`)
-        ? href.slice(instagram.length)
-        : href;
-      const match = mediaPath.exec(path.split(/[?#]/, 1)[0]);
-      if (!match || items.has(match[2])) continue;
-      const [, kind, id] = match;
-      const reel = isReels || kind === "reel";
-      const anchor = page.locator(`a[href=${JSON.stringify(href)}]`).first();
-      const empty = {
-        likes: null,
-        comments: null,
-        views: null,
-        imageUrl: null,
+async function scanGrid(page: Page) {
+  return page.evaluate(
+    ({ selector, pattern }) => {
+      const pathPattern = new RegExp(pattern, "i");
+      const links = [
+        ...document.querySelectorAll<HTMLAnchorElement>(selector),
+      ].flatMap((anchor) => {
+        const media =
+          anchor.origin === location.origin &&
+          pathPattern.exec(anchor.pathname);
+        const rect = anchor.getBoundingClientRect();
+        if (
+          !media ||
+          !rect.width ||
+          !rect.height ||
+          getComputedStyle(anchor).visibility !== "visible"
+        )
+          return [];
+        const image = anchor.querySelector("img");
+        return [
+          {
+            id: media[2],
+            kind: media[1].toLowerCase(),
+            href: anchor.getAttribute("href")!,
+            visible:
+              rect.bottom > 0 &&
+              rect.top < innerHeight &&
+              rect.right > 0 &&
+              rect.left < innerWidth,
+            image: image?.currentSrc || image?.src,
+          },
+        ];
+      });
+      const height = document.scrollingElement?.scrollHeight ?? 0;
+      return {
+        links,
+        height,
+        atBottom: window.scrollY + innerHeight >= height - 2,
       };
-      const before = await readVisibleMetrics(anchor).catch(() => empty);
-      const hovered = await anchor.hover({ timeout: 500 }).then(
-        () => readVisibleMetrics(anchor).catch(() => empty),
-        () => empty,
-      );
-      items.set(id, {
-        id,
+    },
+    { selector: gridLinks, pattern: mediaPath.source },
+  );
+}
+
+async function readGrid(
+  page: Page,
+  url: string,
+  isReels: boolean,
+  deadline: number,
+) {
+  const items = new Map<string, DiscoveryItem>();
+  const inspected = new Set<string>();
+  let settled = 0;
+  let empty = false;
+
+  while (Date.now() < deadline) {
+    const text = await assertPublicPage(page, url, deadline);
+    empty = (
+      isReels
+        ? /no reels yet|아직 릴스가 없|릴스가 없습니다/i
+        : /no posts yet|게시물 없음|게시물이 없습니다/i
+    ).test(text);
+    const grid = await scanGrid(page);
+    for (const link of grid.links) {
+      const existing = items.get(link.id);
+      const reel = isReels || link.kind === "reel" || existing?.kind === "reel";
+      items.set(link.id, {
+        id: link.id,
         kind: reel ? "reel" : "post",
-        url: `${instagram}/${reel ? "reel" : "p"}/${id}/`,
-        imageUrl: hovered.imageUrl ?? before.imageUrl,
-        likes: hovered.likes ?? before.likes,
-        comments: hovered.comments ?? before.comments,
-        views: reel ? (hovered.views ?? before.views) : null,
+        url: `${instagram}/${reel ? "reel" : "p"}/${link.id}/`,
+        imageUrl: existing?.imageUrl ?? instagramImageUrl(link.image),
+        likes: existing?.likes ?? null,
+        comments: existing?.comments ?? null,
+        views: existing?.views ?? null,
       });
     }
-    if (items.size === 0 || pass === 3 || items.size >= DISCOVERY_LIMIT) break;
-    const previous = hrefs.length;
-    await page.evaluate(() => window.scrollBy(0, window.innerHeight));
-    await page
+    for (const link of grid.links) {
+      if (Date.now() >= deadline) break;
+      if (!link.visible || inspected.has(link.id)) continue;
+      const anchor = page
+        .locator(`a[href=${JSON.stringify(link.href)}]:visible`)
+        .first();
+      const before = await readVisibleMetrics(anchor, deadline).catch(
+        () => null,
+      );
+      const after =
+        Date.now() < deadline
+          ? await anchor.hover({ timeout: timeLeft(deadline, 500) }).then(
+              () => readVisibleMetrics(anchor, deadline).catch(() => null),
+              () => null,
+            )
+          : null;
+      const item = items.get(link.id)!;
+      if (before || after) inspected.add(link.id);
+      item.imageUrl = after?.imageUrl ?? before?.imageUrl ?? item.imageUrl;
+      item.likes = after?.likes ?? before?.likes ?? item.likes;
+      item.comments = after?.comments ?? before?.comments ?? item.comments;
+      if (item.kind === "reel")
+        item.views = after?.views ?? before?.views ?? item.views;
+    }
+    if (Date.now() >= deadline) break;
+    if (settled >= 2 && grid.atBottom) {
+      return {
+        items: [...items.values()],
+        complete: inspected.size === items.size,
+        empty,
+      };
+    }
+
+    await page.evaluate(() =>
+      window.scrollBy({
+        top: Math.max(1, Math.floor(innerHeight * 0.8)),
+        behavior: "instant",
+      }),
+    );
+    if (!grid.atBottom && grid.links.length) {
+      settled = 0;
+      continue;
+    }
+    const changed = await page
       .waitForFunction(
-        (count) =>
-          document.querySelectorAll("main a[href], article a[href]").length >
-          count,
-        previous,
-        { timeout: 650 },
+        ({ selector, pattern, height, hrefs }) => {
+          const pathPattern = new RegExp(pattern, "i");
+          if (document.scrollingElement?.scrollHeight !== height) return true;
+          const current = [
+            ...document.querySelectorAll<HTMLAnchorElement>(selector),
+          ]
+            .filter((link) => {
+              const rect = link.getBoundingClientRect();
+              return (
+                link.origin === location.origin &&
+                pathPattern.test(link.pathname) &&
+                rect.width &&
+                rect.height &&
+                getComputedStyle(link).visibility === "visible"
+              );
+            })
+            .map((link) => link.getAttribute("href"));
+          return (
+            current.length !== hrefs.length ||
+            current.some((href, index) => href !== hrefs[index])
+          );
+        },
+        {
+          selector: gridLinks,
+          pattern: mediaPath.source,
+          height: grid.height,
+          hrefs: grid.links.map((link) => link.href),
+        },
+        { timeout: timeLeft(deadline, gridSettleMs) },
       )
-      .catch(() => undefined);
+      .then(
+        (handle) => handle.dispose().then(() => true),
+        () => false,
+      );
+    settled = changed ? 0 : settled + 1;
   }
-  return [...items.values()];
+  return { items: [...items.values()], complete: false, empty };
 }
 
 export async function readPublicInstagramPages(
@@ -273,18 +390,18 @@ export async function readPublicInstagramPages(
     context.newPage(),
     context.newPage(),
   ]);
+  await openPublicPage(profilePage, base, deadline);
+  const counts = await readProfile(profilePage);
+  const reelsUrl = `${base}reels/`;
   const [profile, reels] = await Promise.allSettled([
-    openPublicPage(profilePage, base).then(async () => ({
-      ...(await readProfile(profilePage)),
-      items: await readGrid(profilePage, false, deadline),
-    })),
-    openPublicPage(reelsPage, `${base}reels/`).then(() =>
-      readGrid(reelsPage, true, deadline),
+    readGrid(profilePage, base, false, deadline),
+    openPublicPage(reelsPage, reelsUrl, deadline).then(() =>
+      readGrid(reelsPage, reelsUrl, true, deadline),
     ),
   ]);
   if (profile.status === "rejected") throw profile.reason;
-  const { items, ...counts } = profile.value;
-  const reelItems = reels.status === "fulfilled" ? reels.value : [];
+  const { items } = profile.value;
+  const reelItems = reels.status === "fulfilled" ? reels.value.items : [];
   if (
     !items.length &&
     !reelItems.length &&
@@ -302,12 +419,26 @@ export async function readPublicInstagramPages(
       comments: reel.comments ?? existing?.comments ?? null,
     });
   }
+  const reelsAvailable =
+    reels.status === "fulfilled" &&
+    (reelItems.length > 0 || reels.value.empty || counts.mediaCount === 0);
+  const postCountReached =
+    counts.mediaCount === null
+      ? profile.value.empty && merged.size === 0
+      : merged.size >= counts.mediaCount;
   return {
     source: "browser",
     username,
     ...counts,
     items: [...merged.values()],
-    reelsUnavailable: reels.status === "rejected",
+    reelsUnavailable: !reelsAvailable,
+    coverage:
+      profile.value.complete &&
+      reelsAvailable &&
+      reels.value.complete &&
+      postCountReached
+        ? "complete"
+        : "partial",
   };
 }
 

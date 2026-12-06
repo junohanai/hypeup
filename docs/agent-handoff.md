@@ -60,6 +60,12 @@
 - 인스타그램 앱과 웹사이트의 활성 탭은 OAuth 허용 기록이다. 테스터 수락은 맨 오른쪽 테스터 초대 탭뿐이다. `https://www.instagram.com/accounts/manage_access/#weblink` 의 `#weblink` 는 Instagram이 iOS 유니버설 링크에서 제외한 값이다.
 - 역할 확인 시점: Alvin Han 관리자, `text.presso` 와 `taewooet` 는 인스타그램 테스터, `navi_gate_` 는 Pending이었다.
 
+## 공개 Creator Explorer
+
+- `/explore`는 로그인 없이 Instagram 아이디나 프로필 URL을 받는다. 결과의 첫 장에 계정 규모를 표시하고, 다음 장에서 반응 합계, ROP, 조회수와 수집 범위를 확인한다.
+- 각 평균은 해당 수치가 확인된 게시물만 분모에 넣는다. ROP는 좋아요와 댓글을 모두 확인한 게시물의 평균 반응을 팔로워 수로 나눈 값이다. 중복 반응을 세며 고유 반응자 비율이 아니다. 숨겨졌거나 제공되지 않은 수치는 0으로 처리하지 않는다.
+- 조회 순서는 Business Discovery, 설정된 공개 웹 조회, Lens 공개 포트폴리오다. Business Discovery에는 기존 Instagram Login 토큰이 아닌 별도 `IG_DISCOVERY_ACCOUNT_ID`, `IG_DISCOVERY_ACCESS_TOKEN`이 필요하다. 공식 API는 공개 프로페셔널 계정용이다. 웹 조회는 허용된 환경에서만 켜며 로그인 요구나 접근 차단을 우회하지 않는다. [Meta Business Discovery](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/business-discovery)
+
 ## 폰 로그인
 
 인스타그램 앱 안에 다른 앱의 OAuth 화면은 없다. Lens 웹뷰에서 아이디와 비밀번호를 치면 로그인이 실패한다.

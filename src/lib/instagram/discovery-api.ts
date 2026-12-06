@@ -1,7 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest, setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
-import { normalizeInstagramHandle, type DiscoveryResponse } from "./discovery";
+import {
+  DISCOVERY_QUERY_LENGTH,
+  normalizeInstagramHandle,
+  type DiscoveryResponse,
+} from "./discovery";
 
 const budget = new Map<string, number>();
 let lastMinute = 0;
@@ -23,7 +27,7 @@ function allowSearch(request: Request): boolean {
 }
 
 export const searchInstagram = createServerFn({ method: "POST" })
-  .validator(z.object({ username: z.string().max(80) }))
+  .validator(z.object({ username: z.string().max(DISCOVERY_QUERY_LENGTH) }))
   .handler(async ({ data }): Promise<DiscoveryResponse> => {
     setResponseHeader("Cache-Control", "no-store");
     const username = normalizeInstagramHandle(data.username);

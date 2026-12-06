@@ -1,6 +1,5 @@
 import { env } from "@/lib/env.server";
 import {
-  DISCOVERY_LIMIT,
   instagramImageUrl,
   type DiscoveryItem,
   type DiscoveryResponse,
@@ -24,12 +23,19 @@ type GraphDiscovery = {
     username?: string;
     followers_count?: number;
     media_count?: number;
-    media?: { data?: PublicMedia[] };
+    media?: {
+      data?: PublicMedia[];
+      paging?: { cursors?: { after?: string } };
+    };
   };
   error?: { code?: number };
 };
 
 const instagram = "https://www.instagram.com";
+const publicMediaFields =
+  "permalink,media_product_type,media_type,media_url,thumbnail_url,like_count,comments_count,view_count";
+const apiPageSize = 50;
+const apiBudgetMs = 18_000;
 
 function apiItem(media: PublicMedia): DiscoveryItem | null {
   const match =
@@ -59,24 +65,61 @@ async function discoverThroughApi(
   const accountId = env("IG_DISCOVERY_ACCOUNT_ID");
   if (!token || !accountId || !/^\d+$/.test(accountId)) return null;
 
-  const url = new URL(`https://graph.facebook.com/v27.0/${accountId}`);
-  const media = `media.limit(${DISCOVERY_LIMIT}){permalink,media_product_type,media_type,media_url,thumbnail_url,like_count,comments_count,view_count}`;
-  url.searchParams.set(
-    "fields",
-    `business_discovery.username(${username}){username,followers_count,media_count,${media}}`,
-  );
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(5_000),
-  });
-  const data = (await response.json()) as GraphDiscovery;
-  if (!response.ok) {
-    // Meta rejects a username that is outside Business Discovery's coverage.
+  const deadline = Date.now() + apiBudgetMs;
+  const fetchPage = async (after: string | null) => {
+    const url = new URL(`https://graph.facebook.com/v27.0/${accountId}`);
+    const cursor = after ? `.after(${after})` : "";
+    const media = `media.limit(${apiPageSize})${cursor}{${publicMediaFields}}`;
+    url.searchParams.set(
+      "fields",
+      `business_discovery.username(${username}){username,followers_count,media_count,${media}}`,
+    );
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(
+        Math.max(1, Math.min(5_000, deadline - Date.now())),
+      ),
+    });
+    const data = (await response.json()) as GraphDiscovery;
+    if (response.ok) return data.business_discovery ?? null;
     if (data.error?.code === 100) return null;
     throw new Error("Instagram Business Discovery is unavailable");
+  };
+  const profile = await fetchPage(null);
+  if (profile?.username?.toLowerCase() !== username) return null;
+  const items = new Map<string, DiscoveryItem>();
+  const seen = new Set<string>();
+  let coverage: DiscoveryResult["coverage"] =
+    profile.media_count === 0 ? "complete" : "partial";
+  let hasUnrecognizedMedia = false;
+  let page = profile.media;
+  while (page) {
+    for (const media of page.data ?? []) {
+      const item = apiItem(media);
+      if (item) items.set(item.id, item);
+      else hasUnrecognizedMedia = true;
+    }
+    const after: string | undefined = page.paging?.cursors?.after;
+    const reachedTotal =
+      profile.media_count !== undefined && items.size >= profile.media_count;
+    if (!after || reachedTotal) {
+      if (
+        !hasUnrecognizedMedia &&
+        (reachedTotal || profile.media_count === undefined)
+      )
+        coverage = "complete";
+      break;
+    }
+    if (
+      Date.now() >= deadline ||
+      !/^[\w+/=-]{1,4096}$/.test(after) ||
+      seen.has(after)
+    )
+      break;
+    seen.add(after);
+    const next = await fetchPage(after).catch(() => null);
+    page = next?.username?.toLowerCase() === username ? next.media : undefined;
   }
-  const profile = data.business_discovery;
-  if (!profile?.username) return null;
   return {
     source: "api",
     username,
@@ -84,10 +127,9 @@ async function discoverThroughApi(
     followers: profile.followers_count ?? null,
     following: null,
     mediaCount: profile.media_count ?? null,
-    items: (profile.media?.data ?? [])
-      .map(apiItem)
-      .filter((item) => item !== null),
+    items: [...items.values()],
     reelsUnavailable: false,
+    coverage,
   };
 }
 
@@ -101,6 +143,32 @@ const browserErrors = {
 };
 
 async function resolveDiscovery(username: string): Promise<DiscoveryResponse> {
+  let apiUnavailable = false;
+  let browserError: string | null = null;
+  try {
+    const profile = await discoverThroughApi(username);
+    if (profile) return { ok: true, result: profile };
+  } catch {
+    apiUnavailable = true;
+  }
+  if (env("IG_DISCOVERY_BROWSER_ENABLED") === "true") {
+    const { discoverThroughBrowser, InstagramPageUnavailable } =
+      await import("./discovery-browser.server");
+    try {
+      return { ok: true, result: await discoverThroughBrowser(username) };
+    } catch (error) {
+      if (
+        error instanceof InstagramPageUnavailable &&
+        error.status === "private"
+      ) {
+        return { ok: false, username, error: browserErrors.private };
+      }
+      browserError =
+        error instanceof InstagramPageUnavailable
+          ? browserErrors[error.status]
+          : "공개 프로필을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.";
+    }
+  }
   try {
     const { discoverPublishedLensProfile } =
       await import("./discovery-lens.server");
@@ -112,42 +180,17 @@ async function resolveDiscovery(username: string): Promise<DiscoveryResponse> {
       error instanceof Error ? error.message : "unknown error",
     );
   }
-  let profile: DiscoveryResult | null;
-  try {
-    profile = await discoverThroughApi(username);
-  } catch {
-    return {
-      ok: false,
-      username,
-      error: "Instagram 조회를 완료하지 못했어요. 잠시 후 다시 시도해 주세요.",
-    };
-  }
-  if (profile) return { ok: true, result: profile };
-
-  if (env("IG_DISCOVERY_BROWSER_ENABLED") !== "true") {
-    return {
-      ok: false,
-      username,
-      error:
-        env("IG_DISCOVERY_ACCESS_TOKEN") && env("IG_DISCOVERY_ACCOUNT_ID")
+  return {
+    ok: false,
+    username,
+    error:
+      browserError ??
+      (apiUnavailable
+        ? "Instagram 조회를 완료하지 못했어요. 잠시 후 다시 시도해 주세요."
+        : env("IG_DISCOVERY_ACCESS_TOKEN") && env("IG_DISCOVERY_ACCOUNT_ID")
           ? "이 계정의 공개 지표를 가져오지 못했어요."
-          : "Lens 공개 프로필에서 이 Instagram 계정을 찾지 못했어요.",
-    };
-  }
-  const { discoverThroughBrowser, InstagramPageUnavailable } =
-    await import("./discovery-browser.server");
-  try {
-    return { ok: true, result: await discoverThroughBrowser(username) };
-  } catch (error) {
-    return {
-      ok: false,
-      username,
-      error:
-        error instanceof InstagramPageUnavailable
-          ? browserErrors[error.status]
-          : "공개 프로필을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.",
-    };
-  }
+          : "이 계정의 외부 Instagram 지표를 조회할 수 없어요."),
+  };
 }
 
 export function discoverInstagram(

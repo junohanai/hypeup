@@ -1,4 +1,4 @@
-export const DISCOVERY_LIMIT = 24;
+export const DISCOVERY_QUERY_LENGTH = 240;
 
 export type DiscoveryItem = {
   id: string;
@@ -22,6 +22,7 @@ export type DiscoveryResult = {
   mediaCount: number | null;
   items: DiscoveryItem[];
   reelsUnavailable: boolean;
+  coverage?: "complete" | "partial" | "portfolio";
 };
 
 export type DiscoveryResponse =
@@ -29,7 +30,12 @@ export type DiscoveryResponse =
   | { ok: false; error: string; username?: string };
 
 export function normalizeInstagramHandle(value: string): string | null {
-  const handle = value.trim().replace(/^@/, "").toLowerCase();
+  const input = value.trim();
+  const profilePath =
+    /^https:\/\/(?:www\.)?instagram\.com\/([a-z0-9_.]+)(?:\/reels)?\/?(?:[?#][^\s]*)?$/i.exec(
+      input,
+    );
+  const handle = (profilePath?.[1] ?? input.replace(/^@/, "")).toLowerCase();
   return /^[a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?$/.test(handle) &&
     !handle.includes("..")
     ? handle

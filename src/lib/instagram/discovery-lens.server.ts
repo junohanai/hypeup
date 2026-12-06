@@ -1,7 +1,6 @@
 import { getPublicPageByInstagramHandle } from "@/lib/hypeup/lens-repo";
 import { PORTFOLIO_METRIC_LABEL } from "@/lib/hypeup/portfolio-metrics";
 import {
-  DISCOVERY_LIMIT,
   readUiCount,
   type DiscoveryItem,
   type DiscoveryResult,
@@ -25,7 +24,6 @@ export async function discoverPublishedLensProfile(
   if (!page) return null;
   const items = new Map<string, DiscoveryItem>();
   for (const work of page.works) {
-    if (items.size >= DISCOVERY_LIMIT) break;
     const post =
       /^https:\/\/(?:www\.)?instagram\.com\/(?:[\w.]+\/)?(p|reel)\/([\w-]+)\/?(?:\?[^#]*)?$/.exec(
         work.postUrl ?? "",
@@ -63,5 +61,6 @@ export async function discoverPublishedLensProfile(
     mediaCount: null,
     items: [...items.values()],
     reelsUnavailable: false,
+    coverage: "portfolio",
   };
 }

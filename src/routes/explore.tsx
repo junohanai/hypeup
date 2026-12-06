@@ -1,11 +1,18 @@
-import { useState, type FormEvent } from "react";
+import {
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type KeyboardEvent,
+  type TouchEvent,
+} from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import {
+  ArrowDown,
+  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
   Camera,
-  Heart,
-  Instagram,
   LoaderCircle,
   Search,
 } from "lucide-react";
@@ -13,7 +20,9 @@ import { LogoMark, Wordmark } from "@/components/logo";
 import { useTaskProgress } from "@/components/route-progress";
 import { LENS_PUBLIC_ORIGIN } from "@/lib/hypeup/public-origin";
 import { searchInstagram } from "@/lib/instagram/discovery-api";
+import { summarizeDiscovery } from "@/lib/instagram/discovery-metrics";
 import {
+  DISCOVERY_QUERY_LENGTH,
   instagramProfileUrl,
   normalizeInstagramHandle,
   type DiscoveryItem,
@@ -38,12 +47,18 @@ export const Route = createFileRoute("/explore")({
   component: Explore,
 });
 
-const number = new Intl.NumberFormat("ko-KR");
+const integer = new Intl.NumberFormat("ko-KR");
+const decimal = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
+const percent = new Intl.NumberFormat("ko-KR", {
+  style: "percent",
+  maximumFractionDigits: 2,
+});
 const sourceLabels = {
   api: "Instagram API",
   browser: "Instagram 공개 화면",
   lens: "Lens 공개 프로필",
 };
+const digits = "0123456789".split("");
 
 function Explore() {
   const startProgress = useTaskProgress();
@@ -57,9 +72,13 @@ function Explore() {
     if (busy) return;
     const username = normalizeInstagramHandle(input);
     if (!username) {
-      setResponse({ ok: false, error: "Instagram 아이디를 확인해 주세요." });
+      setResponse({
+        ok: false,
+        error: "인스타그램 아이디나 프로필 링크를 확인해 주세요.",
+      });
       return;
     }
+
     setBusy(true);
     setResponse(null);
     const progress = startProgress({
@@ -84,105 +103,86 @@ function Explore() {
   }
 
   return (
-    <div className="creator-explorer min-h-dvh bg-[#f5f4ed] text-[#171812]">
-      <header className="mx-auto flex max-w-[1280px] items-center justify-between gap-3 px-5 py-4 sm:px-8 sm:py-6 lg:px-12">
-        <Link
-          to="/"
-          aria-label="Lens 홈"
-          className="inline-flex min-h-11 items-center gap-2.5 rounded-full focus-visible:outline-2 focus-visible:outline-offset-4"
-        >
-          <LogoMark className="size-9" /> <Wordmark />
+    <div className="creator-explorer min-h-dvh">
+      <header className="explorer-masthead explorer-width">
+        <Link to="/" aria-label="Lens 홈" className="explorer-wordmark">
+          <LogoMark className="size-8" />
+          <Wordmark />
         </Link>
-        <Link
-          to="/"
-          className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold hover:underline"
-        >
+        <Link to="/" className="explorer-link">
           Lens 홈 <ArrowUpRight className="size-4" aria-hidden />
         </Link>
       </header>
 
-      <main className="mx-auto w-full max-w-[1280px] px-5 pt-5 pb-20 sm:px-8 sm:pt-8 lg:px-12">
+      <main className="explorer-width pb-20">
         <section
           className={cn(
-            "explorer-banner relative isolate overflow-hidden rounded-[28px] bg-[#25251e] px-5 text-[#f9f8ec] sm:px-9 lg:px-14",
-            hasResult ? "py-5 sm:py-7" : "py-9 sm:py-12 lg:py-16",
+            "explorer-search",
+            hasResult && "explorer-search-compact",
           )}
           aria-labelledby="explore-title"
         >
-          <div className="relative max-w-[710px]">
-            {!hasResult ? (
-              <Instagram
-                className="mb-5 size-6 text-[#e8fc83] sm:mb-7"
-                aria-hidden
-              />
-            ) : null}
-            <h1
-              id="explore-title"
-              className={cn(
-                "explorer-title font-semibold leading-[0.92] tracking-[-0.075em]",
-                hasResult
-                  ? "text-[clamp(2.25rem,6.2vw,4.7rem)]"
-                  : "text-[clamp(3rem,8.8vw,7.3rem)]",
-              )}
-            >
-              Creator{hasResult ? " " : <br />}
-              <em className="font-normal text-[#e8fc83]">Explorer</em>
+          <div className="explorer-search-heading">
+            <h1 id="explore-title" className="explorer-title">
+              Creator <em>Explorer</em>
             </h1>
             {!hasResult ? (
-              <p className="mt-5 max-w-md text-sm leading-relaxed text-[#e2dfd0] [word-break:keep-all] sm:mt-7 sm:text-base">
-                인스타그램 아이디로 크리에이터의 공개 지표를 확인하세요.
+              <p>
+                인스타그램 아이디나 프로필 링크를 입력해 공개 성과를 살펴보세요.
               </p>
             ) : null}
-            <form
-              role="search"
-              onSubmit={search}
-              className="mt-5 flex max-w-[570px] min-w-0 items-stretch gap-1 rounded-2xl bg-[#faf9ef] p-1.5 text-[#171812] sm:mt-7 sm:gap-2"
+          </div>
+          <form
+            role="search"
+            onSubmit={search}
+            aria-busy={busy}
+            className="explorer-search-form"
+          >
+            <label className="explorer-search-field">
+              <Search className="size-[18px] shrink-0" aria-hidden />
+              <span className="sr-only">
+                인스타그램 아이디 또는 프로필 링크
+              </span>
+              <input
+                type="search"
+                placeholder="@아이디 또는 프로필 링크"
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                maxLength={DISCOVERY_QUERY_LENGTH}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={busy}
+              className="explorer-search-button"
             >
-              <label className="flex min-w-0 flex-1 items-center gap-2.5 px-2 sm:px-3">
-                <Search
-                  className="size-[18px] shrink-0 text-[#606153]"
-                  aria-hidden
-                />
-                <span className="sr-only">Instagram 아이디</span>
-                <input
-                  type="search"
-                  className="min-h-11 w-full min-w-0 bg-transparent text-base outline-0 placeholder:text-[#65665a] focus-visible:placeholder:opacity-80"
-                  placeholder="@Instagram 아이디"
-                  value={input}
-                  onChange={(event) => setInput(event.target.value)}
-                  maxLength={32}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  required
-                />
-              </label>
-              <button
-                type="submit"
-                disabled={busy}
-                className="inline-flex min-h-11 min-w-[80px] items-center justify-center gap-2 rounded-[11px] bg-[#e0f566] px-3.5 text-sm font-bold transition-colors hover:bg-[#d7ec56] focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-65 sm:px-5"
-              >
-                {busy ? (
+              {busy ? (
+                <>
                   <LoaderCircle
                     className="size-4 motion-safe:animate-spin"
-                    aria-label="조회 중"
+                    aria-hidden
                   />
-                ) : (
-                  <>
-                    검색 <ArrowRight className="size-4" aria-hidden />
-                  </>
-                )}
-              </button>
-            </form>
-          </div>
+                  <span className="sr-only">조회 중</span>
+                </>
+              ) : (
+                <>
+                  검색 <ArrowRight className="size-4" aria-hidden />
+                </>
+              )}
+            </button>
+          </form>
+          {!hasResult ? (
+            <div className="explorer-search-art" aria-hidden />
+          ) : null}
         </section>
 
         {response?.ok === false ? (
-          <div
-            className="explorer-rise mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#dbdacd] bg-white/45 px-5 py-4"
-            role="status"
-          >
-            <p className="text-sm text-[#515345]">{response.error}</p>
+          <div className="explorer-search-error" role="status">
+            <p>{response.error}</p>
             {response.username ? (
               <InstagramLink href={instagramProfileUrl(response.username)}>
                 Instagram에서 열기
@@ -207,203 +207,483 @@ function InstagramLink({ href, children }: { href: string; children: string }) {
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex min-h-10 w-fit items-center gap-1.5 text-sm font-bold hover:underline"
+      className="explorer-link"
     >
       {children} <ArrowUpRight className="size-4 shrink-0" aria-hidden />
     </a>
   );
 }
 
-function Metric({
-  label,
-  value,
-  prominent = false,
-}: {
+type ReportMetric = {
   label: string;
   value: number | null;
-  prominent?: boolean;
-}) {
-  const text = value === null ? "—" : number.format(value);
+  note?: string;
+  format?: (value: number) => string;
+};
+
+type ReportSlide = {
+  label: string;
+  title: string;
+  description?: string;
+  primary: ReportMetric;
+  secondary: [ReportMetric, ReportMetric];
+};
+
+function createSlides(
+  result: DiscoveryResult,
+  summary: ReturnType<typeof summarizeDiscovery>,
+): ReportSlide[] {
+  const { likes, comments, views, collected, reactionSample } = summary;
+  return [
+    {
+      label: "계정",
+      title: "계정 규모",
+      primary: { label: "팔로워", value: result.followers },
+      secondary: [
+        { label: "팔로잉", value: result.following },
+        { label: "계정 게시물", value: result.mediaCount },
+      ],
+    },
+    {
+      label: "반응",
+      title: "콘텐츠가 얻은 반응",
+      description: "좋아요와 댓글이 모두 확인된 콘텐츠로 합산했어요.",
+      primary: {
+        label: "좋아요 + 댓글",
+        value: summary.totalReactions,
+        note: `${reactionSample}개 확인 · ${collected}개 수집`,
+      },
+      secondary: [
+        {
+          label: "좋아요 합계",
+          value: likes.total,
+          note: `${likes.measured}개 확인`,
+        },
+        {
+          label: "댓글 합계",
+          value: comments.total,
+          note: `${comments.measured}개 확인`,
+        },
+      ],
+    },
+    {
+      label: "평균",
+      title: "콘텐츠당 반응",
+      description:
+        "좋아요와 댓글이 모두 확인된 콘텐츠의 평균 반응을 팔로워 수로 나눴어요. 같은 사람이 남긴 여러 반응도 포함해요.",
+      primary: {
+        label: "팔로워 대비 게시물 반응률 (ROP)",
+        value: summary.reactionsPerFollower,
+        format: formatReactionRate,
+        note: `${reactionSample}개 확인 · ${collected}개 수집`,
+      },
+      secondary: [
+        {
+          label: "평균 좋아요",
+          value: summary.likesPerPost,
+          format: decimal.format,
+          note: `${likes.measured}개 확인`,
+        },
+        {
+          label: "평균 댓글",
+          value: summary.commentsPerPost,
+          format: decimal.format,
+          note: `${comments.measured}개 확인`,
+        },
+      ],
+    },
+    {
+      label: "조회",
+      title: "콘텐츠가 기록한 조회수",
+      description: "조회수가 공개된 콘텐츠에 한해 합산했어요.",
+      primary: { label: "조회수 합계", value: views.total },
+      secondary: [
+        { label: "조회수 확인 콘텐츠", value: views.measured },
+        { label: "수집 콘텐츠", value: collected },
+      ],
+    },
+  ];
+}
+
+function formatReactionRate(value: number) {
+  return value > 0 && value < 0.0001 ? "<0.01%" : percent.format(value);
+}
+
+function ExplorerResults({ result }: { result: DiscoveryResult }) {
+  const summary = summarizeDiscovery(result);
   return (
-    <div className="min-w-0">
-      <dt className="mb-1 text-[11px] leading-snug font-semibold text-[#626456] sm:text-xs">
-        {label}
-      </dt>
-      <dd
-        className={cn(
-          "font-semibold leading-none tracking-[-0.055em] break-all tabular-nums",
-          prominent
-            ? "text-[clamp(1.4rem,4.4vw,3.7rem)]"
-            : "text-[clamp(1rem,3.2vw,1.7rem)]",
-        )}
-      >
-        {text}
-      </dd>
+    <div className="explorer-results">
+      <DiscoveryReport result={result} summary={summary} />
+      <ContentDetails result={result} />
     </div>
   );
 }
 
-function ExplorerResults({ result }: { result: DiscoveryResult }) {
+function DiscoveryReport({
+  result,
+  summary,
+}: {
+  result: DiscoveryResult;
+  summary: ReturnType<typeof summarizeDiscovery>;
+}) {
+  const [active, setActive] = useState(0);
+  const swipe = useRef<{ id: number; x: number; y: number } | null>(null);
+  const slides = createSlides(result, summary);
+  const slide = slides[active];
+  const last = slides.length - 1;
+
+  function navigate(key: number) {
+    setActive(Math.max(0, Math.min(key, last)));
+  }
+
+  function handleReportKey(event: KeyboardEvent<HTMLElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+      return;
+    const target = event.target as HTMLElement;
+    if (target.closest("a, input, select, textarea, [contenteditable]")) return;
+    switch (event.key) {
+      case "ArrowLeft":
+        navigate(active - 1);
+        break;
+      case "ArrowRight":
+        navigate(active + 1);
+        break;
+      case "Home":
+        navigate(0);
+        break;
+      case "End":
+        navigate(last);
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  }
+
+  function startSwipe(event: TouchEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    const touch = event.touches[0];
+    swipe.current =
+      event.touches.length === 1 && !target.closest("a, button, input, select")
+        ? { id: touch.identifier, x: touch.clientX, y: touch.clientY }
+        : null;
+  }
+
+  function finishSwipe(event: TouchEvent<HTMLDivElement>) {
+    const start = swipe.current;
+    swipe.current = null;
+    if (!start || event.touches.length) return;
+    const touch = Array.from(event.changedTouches).find(
+      ({ identifier }) => identifier === start.id,
+    );
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) >= 48 && Math.abs(dx) >= Math.abs(dy) * 1.35) {
+      navigate(active + (dx < 0 ? 1 : -1));
+    }
+  }
+
+  return (
+    <section
+      aria-labelledby="explorer-report-title"
+      className="explorer-report"
+      onKeyDown={handleReportKey}
+      tabIndex={0}
+    >
+      <div className="explorer-section-heading">
+        <h2 id="explorer-report-title">계정 성과 리포트</h2>
+        <a href="#explorer-content-title" className="explorer-link">
+          콘텐츠 보기 <ArrowDown className="size-4" aria-hidden />
+        </a>
+      </div>
+      <div
+        className="explorer-stage"
+        onTouchStart={startSwipe}
+        onTouchEnd={finishSwipe}
+        onTouchCancel={() => {
+          swipe.current = null;
+        }}
+      >
+        <ProfilePortrait result={result} />
+        <div
+          className="explorer-slide"
+          data-tone={active % 2 === 0 ? "light" : "dark"}
+        >
+          <div
+            key={active}
+            id="explorer-report-slide"
+            className="explorer-slide-content"
+          >
+            <div>
+              <h3>{slide.title}</h3>
+              {slide.description ? <p>{slide.description}</p> : null}
+            </div>
+            <div className="explorer-report-stats">
+              <dl>
+                <Metric metric={slide.primary} prominent />
+              </dl>
+              <dl className="explorer-secondary-stats">
+                {slide.secondary.map((metric) => (
+                  <Metric metric={metric} key={metric.label} />
+                ))}
+              </dl>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="explorer-chapter-bar">
+        <div
+          role="group"
+          aria-label="리포트 장 선택"
+          className="explorer-chapters"
+        >
+          {slides.map(({ label }, index) => (
+            <button
+              key={label}
+              type="button"
+              aria-current={index === active ? "step" : undefined}
+              aria-controls="explorer-report-slide"
+              onClick={() => navigate(index)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="explorer-chapter-arrows">
+          <button
+            type="button"
+            aria-label="이전 장"
+            aria-disabled={active === 0}
+            aria-controls="explorer-report-slide"
+            onClick={() => navigate(active - 1)}
+          >
+            <ArrowLeft className="size-4" aria-hidden />
+          </button>
+          <span aria-hidden>
+            {active + 1} / {slides.length}
+          </span>
+          <button
+            type="button"
+            aria-label="다음 장"
+            aria-disabled={active === last}
+            aria-controls="explorer-report-slide"
+            onClick={() => navigate(active + 1)}
+          >
+            <ArrowRight className="size-4" aria-hidden />
+          </button>
+        </div>
+      </div>
+      <span className="sr-only" role="status" aria-atomic="true">
+        {active + 1} / {slides.length}장, {slide.title}
+      </span>
+      <p className="explorer-coverage">
+        <strong>{sourceLabels[result.source]}</strong>
+        {summary.coverage === "portfolio"
+          ? "에 공개된 포트폴리오만 집계했어요."
+          : summary.coverage === "partial"
+            ? `에서 확인한 콘텐츠 ${summary.collected}개를 집계했어요. 전체 계정 통계와 다를 수 있어요.`
+            : `에서 공개 콘텐츠 ${summary.collected}개를 모두 수집했어요.`}
+        {" 지표마다 확인 가능한 수치만 집계했어요."}
+        {result.source === "browser"
+          ? " 화면에서 축약된 수치는 근삿값이에요."
+          : null}
+      </p>
+    </section>
+  );
+}
+
+function ProfilePortrait({ result }: { result: DiscoveryResult }) {
+  const photo =
+    result.avatarUrl ??
+    result.items.find(({ imageUrl }) => imageUrl)?.imageUrl ??
+    null;
+  const initial =
+    result.username.replace(/^_+/, "").slice(0, 1).toUpperCase() || "@";
+
+  return (
+    <div className="explorer-profile">
+      <div className="explorer-portrait">
+        {photo ? (
+          <ExplorerImage
+            key={photo}
+            src={photo}
+            className="explorer-profile-image"
+          />
+        ) : (
+          <span className="explorer-profile-initial" aria-hidden>
+            {initial}
+          </span>
+        )}
+      </div>
+      <div className="explorer-profile-caption">
+        <p className="explorer-profile-name">
+          {result.name ?? `@${result.username}`}
+        </p>
+        {result.name ? (
+          <p className="explorer-handle">@{result.username}</p>
+        ) : null}
+        <div className="explorer-profile-links">
+          <InstagramLink href={instagramProfileUrl(result.username)}>
+            Instagram
+          </InstagramLink>
+          {result.lensUsername ? (
+            <Link
+              to="/$username"
+              params={{ username: result.lensUsername }}
+              className="explorer-link"
+            >
+              Lens 프로필 <ArrowUpRight className="size-4" aria-hidden />
+            </Link>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Metric({
+  metric,
+  prominent = false,
+}: {
+  metric: ReportMetric;
+  prominent?: boolean;
+}) {
+  const { label, value, note, format = integer.format } = metric;
+  const text = value === null ? "—" : format(value);
+  return (
+    <div
+      className={cn(
+        "explorer-metric",
+        prominent && "explorer-metric-prominent",
+      )}
+    >
+      <dt>{label}</dt>
+      <dd>
+        {prominent ? (
+          <RollingNumber text={text} />
+        ) : (
+          <>
+            <span aria-hidden>{text}</span>
+            <span className="sr-only">
+              {value === null ? "확인할 수 없음" : text}
+            </span>
+          </>
+        )}
+      </dd>
+      {note ? <dd className="explorer-metric-note">{note}</dd> : null}
+    </div>
+  );
+}
+
+function RollingNumber({ text }: { text: string }) {
+  const measure = {
+    "--reading-fit": `${160 / Math.max(text.length, 2)}cqw`,
+  } as CSSProperties;
+  return (
+    <>
+      <span className="sr-only">{text === "—" ? "확인할 수 없음" : text}</span>
+      <span className="explorer-number" aria-hidden style={measure}>
+        {Array.from(text, (character, position) => (
+          <span key={position} className="explorer-digit">
+            {/^[0-9]$/.test(character) ? (
+              <span
+                className="explorer-digit-reel"
+                style={
+                  {
+                    "--digit": Number(character),
+                    "--digit-delay": `${Math.min(position, 8) * 35}ms`,
+                  } as CSSProperties
+                }
+              >
+                {digits.map((digit) => (
+                  <span key={digit}>{digit}</span>
+                ))}
+              </span>
+            ) : (
+              character
+            )}
+          </span>
+        ))}
+      </span>
+    </>
+  );
+}
+
+function ContentDetails({ result }: { result: DiscoveryResult }) {
   const hasReels = result.items.some((item) => item.kind === "reel");
   const hasPosts = result.items.some((item) => item.kind === "post");
   const [tab, setTab] = useState<"post" | "reel">(
     hasReels && !hasPosts ? "reel" : "post",
   );
   const [sort, setSort] = useState<"default" | "likes" | "views">("default");
-  const filtered = result.items.filter((item) => item.kind === tab);
-  const items =
-    sort === "default"
-      ? filtered
-      : [...filtered].sort((a, b) => (b[sort] ?? -1) - (a[sort] ?? -1));
-  const visibleLikes = result.items.flatMap(({ likes }) =>
-    likes === null ? [] : [likes],
-  );
-  const likes = visibleLikes.length
-    ? visibleLikes.reduce((sum, count) => sum + count, 0)
-    : null;
-  const photo =
-    result.avatarUrl ??
-    result.items.find(({ imageUrl }) => imageUrl)?.imageUrl ??
-    null;
+  const items = result.items.filter((item) => item.kind === tab);
+  if (sort !== "default")
+    items.sort((a, b) => (b[sort] ?? -1) - (a[sort] ?? -1));
 
   return (
-    <div className="mt-6 space-y-9 sm:mt-9 sm:space-y-13">
-      <section
-        className="explorer-rise grid grid-cols-[minmax(0,.76fr)_minmax(0,1.24fr)] overflow-hidden rounded-[25px] border border-[#dfded2] bg-[#fcfbf4] sm:grid-cols-[minmax(200px,.78fr)_minmax(0,1.22fr)] lg:grid-cols-[minmax(0,.7fr)_minmax(0,1.3fr)]"
-        aria-label="계정 요약"
-      >
-        <div className="explorer-portrait relative min-h-[230px] overflow-hidden sm:min-h-[330px]">
-          {photo ? (
-            <ExplorerImage
-              key={photo}
-              src={photo}
-              className="absolute inset-0 size-full object-cover"
-            />
-          ) : (
-            <span
-              aria-hidden
-              className="absolute inset-0 grid place-items-center text-[clamp(4rem,17vw,12rem)] leading-none font-semibold text-[#22261b]/75"
-            >
-              {result.username.replace(/^_+/, "").slice(0, 1).toUpperCase() ||
-                "@"}
-            </span>
-          )}
-        </div>
-        <div className="flex min-w-0 flex-col justify-center p-3.5 min-[400px]:p-5 sm:p-8 lg:p-12">
-          <p className="text-[10px] font-semibold text-[#646755] sm:text-xs">
-            {sourceLabels[result.source]}
-          </p>
-          <h2 className="mt-1 text-[clamp(1.2rem,5vw,3.4rem)] leading-[1.06] font-semibold tracking-[-0.053em] [overflow-wrap:anywhere]">
-            {result.name ?? `@${result.username}`}
-          </h2>
-          {result.name ? (
-            <p className="mt-1 truncate text-[11px] text-[#5f6253] sm:text-sm">
-              @{result.username}
-            </p>
-          ) : null}
-          <dl className="explorer-stats mt-4 grid grid-cols-2 gap-x-2 gap-y-4 border-y border-[#e0dfd2] py-3.5 sm:mt-6 sm:gap-5 sm:py-5">
-            <Metric label="팔로워" value={result.followers} prominent />
-            <Metric label="표시된 콘텐츠 좋아요" value={likes} prominent />
-            <Metric label="팔로잉" value={result.following} prominent />
-            <Metric label="게시물" value={result.mediaCount} prominent />
-          </dl>
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 text-sm sm:mt-3">
-            <InstagramLink href={instagramProfileUrl(result.username)}>
-              Instagram
-            </InstagramLink>
-            {result.lensUsername ? (
-              <Link
-                to="/$username"
-                params={{ username: result.lensUsername }}
-                className="inline-flex min-h-10 items-center gap-1.5 font-bold hover:underline"
-              >
-                Lens 프로필 <ArrowUpRight className="size-4" aria-hidden />
-              </Link>
-            ) : null}
-          </div>
-        </div>
-      </section>
-
-      <section
-        className="explorer-rise explorer-results"
-        aria-labelledby="explorer-content-title"
-      >
-        <h2
-          id="explorer-content-title"
-          className="text-2xl font-semibold tracking-[-0.045em] sm:text-4xl"
+    <section
+      aria-labelledby="explorer-content-title"
+      className="explorer-details"
+    >
+      <div className="explorer-section-heading">
+        <h2 id="explorer-content-title">콘텐츠 성과</h2>
+        <p>{result.items.length}개 수집</p>
+      </div>
+      <div className="explorer-detail-controls">
+        <div
+          role="group"
+          aria-label="콘텐츠 유형"
+          className="explorer-content-filters"
         >
-          콘텐츠 성과
-        </h2>
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 sm:mt-5">
-          <div
-            role="group"
-            aria-label="콘텐츠 유형"
-            className="flex gap-1 rounded-full border border-[#d9dbca] bg-white/40 p-1"
-          >
-            {(
-              [
-                ["post", "게시물"],
-                ["reel", "릴스"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                type="button"
-                key={key}
-                aria-pressed={tab === key}
-                onClick={() => {
-                  setTab(key);
-                  setSort("default");
-                }}
-                className={cn(
-                  "min-h-10 rounded-full px-4 text-sm font-bold transition-colors",
-                  tab === key
-                    ? "bg-[#28291e] text-[#f9f8ec]"
-                    : "text-[#4c5040] hover:bg-[#e7e9d9]",
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {items.length > 1 ? (
-            <select
-              aria-label="콘텐츠 정렬"
-              className="min-h-11 rounded-full border border-[#d9dbca] bg-transparent px-3 text-sm font-semibold"
-              value={sort}
-              onChange={(event) => setSort(event.target.value as typeof sort)}
+          {(
+            [
+              ["post", "게시물"],
+              ["reel", "릴스"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={tab === key}
+              onClick={() => {
+                setTab(key);
+                setSort("default");
+              }}
             >
-              <option value="default">기본 순서</option>
-              <option value="likes">좋아요 많은 순</option>
-              {tab === "reel" ? (
-                <option value="views">조회수 많은 순</option>
-              ) : null}
-            </select>
-          ) : null}
+              {label}
+            </button>
+          ))}
         </div>
-        {items.length ? (
-          <ul className="mt-4 grid gap-3 lg:grid-cols-2" key={tab}>
-            {items.map((item, index) => (
-              <ContentCard key={item.id} item={item} index={index} />
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-4 rounded-2xl border border-[#dfded2] bg-white/35 p-5 text-sm text-[#515345]">
-            {tab === "reel" && result.reelsUnavailable
-              ? "Instagram 릴스 탭을 읽지 못했어요."
-              : "이 탭에서 확인된 콘텐츠가 없어요."}
-          </p>
-        )}
-        <p className="mt-4 text-xs leading-relaxed text-[#606153]">
-          —는 확인할 수 없는 수치입니다.
-          {result.source === "lens"
-            ? " Lens에서 공개한 포트폴리오만 표시합니다."
-            : null}
-          {result.source === "browser"
-            ? " Instagram 화면에서 축약된 수치는 근삿값입니다."
-            : null}
+        {items.length > 1 ? (
+          <select
+            aria-label="콘텐츠 정렬"
+            value={sort}
+            onChange={(event) => setSort(event.target.value as typeof sort)}
+          >
+            <option value="default">기본 순서</option>
+            <option value="likes">좋아요 많은 순</option>
+            {tab === "reel" ? (
+              <option value="views">조회수 많은 순</option>
+            ) : null}
+          </select>
+        ) : null}
+      </div>
+      {items.length ? (
+        <ul className="explorer-content-list" key={tab}>
+          {items.map((item, index) => (
+            <ContentCard key={item.id} item={item} index={index} />
+          ))}
+        </ul>
+      ) : (
+        <p className="explorer-content-empty">
+          {tab === "reel" && result.reelsUnavailable
+            ? "Instagram 릴스 탭을 읽지 못했어요."
+            : "이 탭에서 확인된 콘텐츠가 없어요."}
         </p>
-      </section>
-    </div>
+      )}
+      <p className="explorer-coverage">—는 확인할 수 없는 수치입니다.</p>
+    </section>
   );
 }
 
@@ -419,11 +699,8 @@ function ExplorerImage({
   const [failed, setFailed] = useState(false);
   if (failed)
     return (
-      <span
-        className={cn(className, "grid place-items-center text-[#414634]")}
-        aria-hidden
-      >
-        <Camera className="size-8" />
+      <span className={cn(className, "explorer-missing-image")} aria-hidden>
+        <Camera className="size-7" />
       </span>
     );
   return (
@@ -443,45 +720,29 @@ function ContentCard({ item, index }: { item: DiscoveryItem; index: number }) {
   const label =
     item.title || `${item.kind === "reel" ? "릴스" : "게시물"} ${index + 1}`;
   return (
-    <li
-      className="explorer-rise overflow-hidden rounded-[20px] border border-[#dedfd1] bg-[#fcfbf4]"
-      style={{ animationDelay: `${Math.min(index, 5) * 45}ms` }}
-    >
-      <a
-        href={item.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="group grid h-full grid-cols-[minmax(66px,.42fr)_minmax(0,1fr)] focus-visible:outline-2 focus-visible:outline-offset-[-3px]"
-      >
-        <span className="explorer-portrait relative block min-h-[120px] overflow-hidden">
+    <li className="explorer-content-card">
+      <a href={item.url} target="_blank" rel="noopener noreferrer">
+        <span className="explorer-content-image">
           {item.imageUrl ? (
             <ExplorerImage
               src={item.imageUrl}
-              className="absolute inset-0 size-full object-cover motion-safe:transition-transform motion-safe:duration-500 motion-safe:group-hover:scale-105"
+              className="explorer-content-photo"
               lazy
             />
           ) : (
-            <Heart
-              className="absolute inset-0 m-auto size-6 text-[#424735]"
-              aria-hidden
-            />
+            <Camera className="size-6" aria-hidden />
           )}
         </span>
-        <div className="flex min-w-0 flex-col justify-center px-3 py-4 sm:px-5">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="truncate text-sm font-bold group-hover:underline">
-              {label}
-            </h3>
-            <ArrowUpRight
-              className="size-4 shrink-0 text-[#606153]"
-              aria-hidden
-            />
+        <div className="explorer-content-summary">
+          <div>
+            <h3>{label}</h3>
+            <ArrowUpRight className="size-4 shrink-0" aria-hidden />
           </div>
-          <dl className="mt-3 grid grid-cols-3 gap-2 sm:mt-4">
-            <Metric label="좋아요" value={item.likes} />
-            <Metric label="댓글" value={item.comments} />
-            {item.kind === "reel" ? (
-              <Metric label="조회수" value={item.views} />
+          <dl>
+            <Metric metric={{ label: "좋아요", value: item.likes }} />
+            <Metric metric={{ label: "댓글", value: item.comments }} />
+            {item.kind === "reel" || item.views !== null ? (
+              <Metric metric={{ label: "조회수", value: item.views }} />
             ) : null}
           </dl>
         </div>
