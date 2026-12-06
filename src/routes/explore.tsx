@@ -533,7 +533,7 @@ function DiscoveryReport({
       ) : null}
       <div className="explorer-report-panel">
         <ProfilePortrait result={result} />
-        <dl className="explorer-kpi-grid">
+        <dl className="explorer-kpi-grid" data-animate={animateOverview}>
           {metrics.map((metric, index) => (
             <OverviewMetric
               key={metric.label}
