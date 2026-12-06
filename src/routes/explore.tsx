@@ -4,13 +4,10 @@ import {
   useState,
   type CSSProperties,
   type FormEvent,
-  type KeyboardEvent,
-  type TouchEvent,
 } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import {
   ArrowDown,
-  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
   Camera,
@@ -39,7 +36,7 @@ export const Route = createFileRoute("/explore")({
       {
         name: "description",
         content:
-          "인스타그램 아이디로 크리에이터의 공개 프로필과 콘텐츠 지표를 확인하세요.",
+          "인스타그램 아이디로 크리에이터의 계정과 콘텐츠를 분석해 보세요.",
       },
     ],
     links: [{ rel: "canonical", href: `${LENS_PUBLIC_ORIGIN}/explore` }],
@@ -47,35 +44,21 @@ export const Route = createFileRoute("/explore")({
   component: Explore,
 });
 
-const integer = new Intl.NumberFormat("ko-KR");
+const integer = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 });
 const decimal = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
 const percent = new Intl.NumberFormat("ko-KR", {
   style: "percent",
   maximumFractionDigits: 2,
 });
-const sourceLabels = {
-  api: "Instagram API",
-  browser: "Instagram 공개 화면",
-  lens: "Lens 공개 프로필",
-};
-const digits = "0123456789".split("");
+const profileStage = { title: "프로필을 확인하고 있어요", fill: 18 };
+const searchStages = {
+  connecting: profileStage,
+  profile: profileStage,
+  collecting: { title: "콘텐츠 지표를 모으고 있어요", fill: 56 },
+  summarizing: { title: "분석 결과를 정리하고 있어요", fill: 94 },
+} satisfies Record<DiscoveryProgress["stage"], { title: string; fill: number }>;
 
-const searchStages = [
-  {
-    stage: "connecting",
-    label: "연결",
-    title: "공개 조회에 연결하고 있어요",
-  },
-  { stage: "profile", label: "프로필", title: "프로필을 확인하고 있어요" },
-  { stage: "collecting", label: "수집", title: "공개 지표를 모으고 있어요" },
-  { stage: "summarizing", label: "리포트", title: "리포트를 정리하고 있어요" },
-] as const satisfies ReadonlyArray<{
-  stage: DiscoveryProgress["stage"];
-  label: string;
-  title: string;
-}>;
-
-type ActiveSearch = { username: string; progress: DiscoveryProgress };
+type ActiveSearch = Pick<DiscoveryProgress, "stage" | "retrying">;
 
 function Explore() {
   const [input, setInput] = useState("");
@@ -84,12 +67,10 @@ function Explore() {
   const request = useRef<AbortController | null>(null);
   const busy = activeSearch !== null;
   const hasResult = response?.ok === true;
-  const stageIndex = activeSearch
-    ? searchStages.findIndex(
-        ({ stage }) => stage === activeSearch.progress.stage,
-      )
-    : 0;
-  const stageTitle = searchStages[stageIndex].title;
+  const stage = activeSearch ? searchStages[activeSearch.stage] : null;
+  const stageTitle = activeSearch?.retrying
+    ? "프로필을 다시 불러오고 있어요"
+    : stage?.title;
 
   useEffect(
     () => () => {
@@ -115,20 +96,17 @@ function Explore() {
     request.current = controller;
     event.currentTarget.querySelector("input")?.blur();
     setResponse(null);
-    setActiveSearch({ username, progress: { stage: "connecting" } });
+    setActiveSearch({ stage: "connecting" });
     try {
       const result = await streamDiscoverySearch(
         username,
-        (progress) => {
+        ({ stage, retrying }) => {
           if (request.current !== controller) return;
-          setActiveSearch((current) => ({
-            username,
-            progress: {
-              ...current?.progress,
-              ...progress,
-              retrying: progress.retrying,
-            },
-          }));
+          setActiveSearch((current) =>
+            current?.stage === stage && current.retrying === retrying
+              ? current
+              : { stage, retrying },
+          );
         },
         controller.signal,
       );
@@ -171,11 +149,11 @@ function Explore() {
         >
           <div className="explorer-search-heading">
             <h1 id="explore-title" className="explorer-title">
-              Creator <em>Explorer</em>
+              Creator <span>Explorer</span>
             </h1>
             {!hasResult ? (
               <p>
-                인스타그램 아이디나 프로필 링크를 입력해 공개 성과를 살펴보세요.
+                인스타그램 아이디나 프로필 링크로 계정과 콘텐츠를 분석해 보세요.
               </p>
             ) : null}
           </div>
@@ -239,111 +217,58 @@ function Explore() {
         ) : null}
       </main>
       <p className="sr-only" role="status" aria-atomic="true">
-        {activeSearch
-          ? activeSearch.progress.retrying
-            ? `${stageTitle}. 연결이 잠시 지연돼 다시 시도하고 있어요.`
-            : stageTitle
-          : hasResult
-            ? "리포트가 준비됐어요."
-            : ""}
+        {stageTitle ?? (hasResult ? "분석 결과가 준비됐어요." : "")}
       </p>
-      {activeSearch ? (
-        <ExplorerSearchProgress
-          search={activeSearch}
-          stageIndex={stageIndex}
-          title={stageTitle}
-        />
+      {stage && stageTitle ? (
+        <ExplorerSearchProgress title={stageTitle} fill={stage.fill} />
       ) : null}
     </div>
   );
 }
 
 function ExplorerSearchProgress({
-  search,
-  stageIndex,
   title,
+  fill,
 }: {
-  search: ActiveSearch;
-  stageIndex: number;
   title: string;
+  fill: number;
 }) {
-  const { found, measured, total, retrying } = search.progress;
-  const counts = [
-    { label: "콘텐츠 발견", value: found },
-    { label: "지표 확인", value: measured },
-    { label: "프로필 게시물", value: total },
-  ].filter(
-    (entry): entry is { label: string; value: number } => entry.value != null,
-  );
-
   return (
     <div className="explorer-progress-overlay">
-      <section
-        className="explorer-progress"
-        aria-label="공개 지표 조회 진행 상황"
-      >
+      <section className="explorer-progress" aria-label="분석 진행 상황">
         <div
           className="explorer-progress-ring"
           role="progressbar"
-          aria-label="공개 지표 조회 단계"
-          aria-valuetext={`총 ${searchStages.length}단계 중 ${stageIndex + 1}단계`}
+          aria-label={title}
+          style={{ "--ring-fill": fill } as CSSProperties}
         >
-          <svg viewBox="0 0 116 116" fill="none" aria-hidden="true">
-            {searchStages.map(({ stage }, index) => (
-              <circle
-                key={stage}
-                className="explorer-progress-segment"
-                data-state={
-                  index < stageIndex
-                    ? "complete"
-                    : index === stageIndex
-                      ? "active"
-                      : undefined
-                }
-                cx="58"
-                cy="58"
-                r="50"
-                pathLength="100"
-                strokeDasharray="21 79"
-                strokeDashoffset={-25 * index}
-                transform="rotate(-83 58 58)"
-              />
-            ))}
+          <svg viewBox="0 0 112 112" fill="none" aria-hidden="true">
+            <circle
+              className="explorer-progress-track"
+              cx="56"
+              cy="56"
+              r="48"
+            />
+            <circle
+              className="explorer-progress-fill"
+              cx="56"
+              cy="56"
+              r="48"
+              pathLength="100"
+              transform="rotate(-90 56 56)"
+            />
+            <circle
+              className="explorer-progress-motion"
+              cx="56"
+              cy="56"
+              r="48"
+              pathLength="100"
+            />
           </svg>
-          <span className="explorer-progress-step" aria-hidden="true">
-            <strong>{stageIndex + 1}</strong>
-            <span> / {searchStages.length}</span>
-          </span>
         </div>
         <div className="explorer-progress-copy">
-          <p className="explorer-progress-handle">@{search.username}</p>
           <h2>{title}</h2>
-          {retrying ? (
-            <p className="explorer-progress-retry">
-              연결이 잠시 지연돼 다시 시도하고 있어요.
-            </p>
-          ) : null}
         </div>
-        {counts.length ? (
-          <dl className="explorer-progress-counts">
-            {counts.map(({ label, value }) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd>{integer.format(value)}개</dd>
-              </div>
-            ))}
-          </dl>
-        ) : null}
-        <ol className="explorer-progress-stages" aria-label="조회 단계">
-          {searchStages.map(({ stage, label }, index) => (
-            <li
-              key={stage}
-              aria-current={index === stageIndex ? "step" : undefined}
-            >
-              {label}
-            </li>
-          ))}
-        </ol>
       </section>
     </div>
   );
@@ -365,90 +290,34 @@ function InstagramLink({ href, children }: { href: string; children: string }) {
 type ReportMetric = {
   label: string;
   value: number | null;
-  note?: string;
   format?: (value: number) => string;
-};
-
-type ReportSlide = {
-  label: string;
-  title: string;
   description?: string;
-  primary: ReportMetric;
-  secondary: [ReportMetric, ReportMetric];
 };
 
-function createSlides(
+function createOverview(
   result: DiscoveryResult,
   summary: ReturnType<typeof summarizeDiscovery>,
-): ReportSlide[] {
-  const { likes, comments, views, collected, reactionSample } = summary;
+): ReportMetric[] {
   return [
+    { label: "팔로워", value: result.followers },
+    { label: "좋아요 합계", value: summary.likes.total },
+    { label: "댓글 합계", value: summary.comments.total },
+    { label: "조회수 합계", value: summary.views.total },
     {
-      label: "계정",
-      title: "계정 규모",
-      primary: { label: "팔로워", value: result.followers },
-      secondary: [
-        { label: "팔로잉", value: result.following },
-        { label: "계정 게시물", value: result.mediaCount },
-      ],
+      label: "ROP",
+      value: summary.reactionsPerFollower,
+      format: formatReactionRate,
+      description: "콘텐츠당 평균 반응을 팔로워 수로 나눈 비율",
     },
     {
-      label: "반응",
-      title: "콘텐츠가 얻은 반응",
-      description: "좋아요와 댓글이 모두 확인된 콘텐츠로 합산했어요.",
-      primary: {
-        label: "좋아요 + 댓글",
-        value: summary.totalReactions,
-        note: `${reactionSample}개 확인 · ${collected}개 수집`,
-      },
-      secondary: [
-        {
-          label: "좋아요 합계",
-          value: likes.total,
-          note: `${likes.measured}개 확인`,
-        },
-        {
-          label: "댓글 합계",
-          value: comments.total,
-          note: `${comments.measured}개 확인`,
-        },
-      ],
+      label: "평균 좋아요",
+      value: summary.likesPerPost,
+      format: decimal.format,
     },
     {
-      label: "평균",
-      title: "콘텐츠당 반응",
-      description:
-        "좋아요와 댓글이 모두 확인된 콘텐츠의 평균 반응을 팔로워 수로 나눴어요. 같은 사람이 남긴 여러 반응도 포함해요.",
-      primary: {
-        label: "팔로워 대비 게시물 반응률 (ROP)",
-        value: summary.reactionsPerFollower,
-        format: formatReactionRate,
-        note: `${reactionSample}개 확인 · ${collected}개 수집`,
-      },
-      secondary: [
-        {
-          label: "평균 좋아요",
-          value: summary.likesPerPost,
-          format: decimal.format,
-          note: `${likes.measured}개 확인`,
-        },
-        {
-          label: "평균 댓글",
-          value: summary.commentsPerPost,
-          format: decimal.format,
-          note: `${comments.measured}개 확인`,
-        },
-      ],
-    },
-    {
-      label: "조회",
-      title: "콘텐츠가 기록한 조회수",
-      description: "조회수가 공개된 콘텐츠에 한해 합산했어요.",
-      primary: { label: "조회수 합계", value: views.total },
-      secondary: [
-        { label: "조회수 확인 콘텐츠", value: views.measured },
-        { label: "수집 콘텐츠", value: collected },
-      ],
+      label: "평균 댓글",
+      value: summary.commentsPerPost,
+      format: decimal.format,
     },
   ];
 }
@@ -457,8 +326,52 @@ function formatReactionRate(value: number) {
   return value > 0 && value < 0.0001 ? "<0.01%" : percent.format(value);
 }
 
+const metricStaggerMs = 72;
+const metricRevealMs = 920;
+
+function useMetricReveal(count: number) {
+  const duration = metricRevealMs + Math.max(0, count - 1) * metricStaggerMs;
+  const [elapsed, setElapsed] = useState(() =>
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? duration
+      : 0,
+  );
+
+  useEffect(() => {
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let frame = 0;
+    let start: number | undefined;
+
+    function advance(now: number) {
+      start ??= now;
+      const time = Math.min(now - start, duration);
+      setElapsed(time);
+      if (time < duration) frame = window.requestAnimationFrame(advance);
+    }
+
+    function revealImmediately() {
+      if (!preference.matches) return;
+      window.cancelAnimationFrame(frame);
+      setElapsed(duration);
+    }
+
+    if (preference.matches) revealImmediately();
+    else frame = window.requestAnimationFrame(advance);
+    preference.addEventListener("change", revealImmediately);
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      preference.removeEventListener("change", revealImmediately);
+    };
+  }, [duration]);
+
+  return elapsed;
+}
+
 function ExplorerResults({ result }: { result: DiscoveryResult }) {
   const summary = summarizeDiscovery(result);
+
   return (
     <div className="explorer-results">
       <DiscoveryReport result={result} summary={summary} />
@@ -474,170 +387,81 @@ function DiscoveryReport({
   result: DiscoveryResult;
   summary: ReturnType<typeof summarizeDiscovery>;
 }) {
-  const [active, setActive] = useState(0);
-  const swipe = useRef<{ id: number; x: number; y: number } | null>(null);
-  const slides = createSlides(result, summary);
-  const slide = slides[active];
-  const last = slides.length - 1;
-
-  function navigate(key: number) {
-    setActive(Math.max(0, Math.min(key, last)));
-  }
-
-  function handleReportKey(event: KeyboardEvent<HTMLElement>) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
-      return;
-    const target = event.target as HTMLElement;
-    if (target.closest("a, input, select, textarea, [contenteditable]")) return;
-    switch (event.key) {
-      case "ArrowLeft":
-        navigate(active - 1);
-        break;
-      case "ArrowRight":
-        navigate(active + 1);
-        break;
-      case "Home":
-        navigate(0);
-        break;
-      case "End":
-        navigate(last);
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-  }
-
-  function startSwipe(event: TouchEvent<HTMLDivElement>) {
-    const target = event.target as HTMLElement;
-    const touch = event.touches[0];
-    swipe.current =
-      event.touches.length === 1 && !target.closest("a, button, input, select")
-        ? { id: touch.identifier, x: touch.clientX, y: touch.clientY }
-        : null;
-  }
-
-  function finishSwipe(event: TouchEvent<HTMLDivElement>) {
-    const start = swipe.current;
-    swipe.current = null;
-    if (!start || event.touches.length) return;
-    const touch = Array.from(event.changedTouches).find(
-      ({ identifier }) => identifier === start.id,
-    );
-    if (!touch) return;
-    const dx = touch.clientX - start.x;
-    const dy = touch.clientY - start.y;
-    if (Math.abs(dx) >= 48 && Math.abs(dx) >= Math.abs(dy) * 1.35) {
-      navigate(active + (dx < 0 ? 1 : -1));
-    }
-  }
+  const metrics = createOverview(result, summary);
+  const elapsed = useMetricReveal(metrics.length);
 
   return (
     <section
       aria-labelledby="explorer-report-title"
       className="explorer-report"
-      onKeyDown={handleReportKey}
-      tabIndex={0}
     >
       <div className="explorer-section-heading">
-        <h2 id="explorer-report-title">계정 성과 리포트</h2>
+        <h2 id="explorer-report-title">분석 결과</h2>
         <a href="#explorer-content-title" className="explorer-link">
           콘텐츠 보기 <ArrowDown className="size-4" aria-hidden />
         </a>
       </div>
-      <div
-        className="explorer-stage"
-        onTouchStart={startSwipe}
-        onTouchEnd={finishSwipe}
-        onTouchCancel={() => {
-          swipe.current = null;
-        }}
-      >
+      <div className="explorer-report-panel">
         <ProfilePortrait result={result} />
-        <div
-          className="explorer-slide"
-          data-tone={active % 2 === 0 ? "light" : "dark"}
-        >
-          <div
-            key={active}
-            id="explorer-report-slide"
-            className="explorer-slide-content"
-          >
-            <div>
-              <h3>{slide.title}</h3>
-              {slide.description ? <p>{slide.description}</p> : null}
-            </div>
-            <div className="explorer-report-stats">
-              <dl>
-                <Metric metric={slide.primary} prominent />
-              </dl>
-              <dl className="explorer-secondary-stats">
-                {slide.secondary.map((metric) => (
-                  <Metric metric={metric} key={metric.label} />
-                ))}
-              </dl>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div className="explorer-chapter-bar">
-        <div
-          role="group"
-          aria-label="리포트 장 선택"
-          className="explorer-chapters"
-        >
-          {slides.map(({ label }, index) => (
-            <button
-              key={label}
-              type="button"
-              aria-current={index === active ? "step" : undefined}
-              aria-controls="explorer-report-slide"
-              onClick={() => navigate(index)}
-            >
-              {label}
-            </button>
+        <dl className="explorer-kpi-grid">
+          {metrics.map((metric, index) => (
+            <OverviewMetric
+              key={metric.label}
+              metric={metric}
+              index={index}
+              elapsed={elapsed}
+            />
           ))}
-        </div>
-        <div className="explorer-chapter-arrows">
-          <button
-            type="button"
-            aria-label="이전 장"
-            aria-disabled={active === 0}
-            aria-controls="explorer-report-slide"
-            onClick={() => navigate(active - 1)}
-          >
-            <ArrowLeft className="size-4" aria-hidden />
-          </button>
-          <span aria-hidden>
-            {active + 1} / {slides.length}
-          </span>
-          <button
-            type="button"
-            aria-label="다음 장"
-            aria-disabled={active === last}
-            aria-controls="explorer-report-slide"
-            onClick={() => navigate(active + 1)}
-          >
-            <ArrowRight className="size-4" aria-hidden />
-          </button>
-        </div>
+        </dl>
       </div>
-      <span className="sr-only" role="status" aria-atomic="true">
-        {active + 1} / {slides.length}장, {slide.title}
-      </span>
       <p className="explorer-coverage">
-        <strong>{sourceLabels[result.source]}</strong>
         {summary.coverage === "portfolio"
-          ? "에 공개된 포트폴리오만 집계했어요."
-          : summary.coverage === "partial"
-            ? `에서 확인한 콘텐츠 ${summary.collected}개를 집계했어요. 전체 계정 통계와 다를 수 있어요.`
-            : `에서 공개 콘텐츠 ${summary.collected}개를 모두 수집했어요.`}
-        {" 지표마다 확인 가능한 수치만 집계했어요."}
-        {result.source === "browser"
-          ? " 화면에서 축약된 수치는 근삿값이에요."
-          : null}
+          ? `Lens 포트폴리오 ${integer.format(summary.collected)}개 기준`
+          : `콘텐츠 ${integer.format(summary.collected)}개 기준`}
+        {summary.coverage === "partial" ? " · 일부 콘텐츠만 집계했어요" : ""}
+        {result.source === "browser" ? " · 축약된 수치는 근삿값이에요" : ""}
       </p>
     </section>
+  );
+}
+
+function OverviewMetric({
+  metric,
+  index,
+  elapsed,
+}: {
+  metric: ReportMetric;
+  index: number;
+  elapsed: number;
+}) {
+  const { label, value, description, format = integer.format } = metric;
+  const delay = metricStaggerMs * index;
+  const fraction = Math.max(0, Math.min(1, (elapsed - delay) / metricRevealMs));
+  const eased = 1 - (1 - fraction) ** 3;
+  const finalText = value === null ? "—" : format(value);
+  const visibleText = value === null ? "—" : format(value * eased);
+
+  return (
+    <div
+      className="explorer-metric explorer-kpi"
+      data-emphasis={index === 0}
+      style={
+        {
+          "--metric-delay": `${delay}ms`,
+          "--reading-fit": `${156 / Math.max(finalText.length, 2)}cqw`,
+        } as CSSProperties
+      }
+    >
+      <dt title={description}>{label}</dt>
+      <dd>
+        <span className="explorer-number" aria-hidden>
+          {visibleText}
+        </span>
+        <span className="sr-only">
+          {value === null ? "확인할 수 없음" : finalText}
+        </span>
+      </dd>
+    </div>
   );
 }
 
@@ -690,71 +514,22 @@ function ProfilePortrait({ result }: { result: DiscoveryResult }) {
   );
 }
 
-function Metric({
-  metric,
-  prominent = false,
-}: {
-  metric: ReportMetric;
-  prominent?: boolean;
-}) {
-  const { label, value, note, format = integer.format } = metric;
-  const text = value === null ? "—" : format(value);
+function Metric({ metric }: { metric: ReportMetric }) {
+  const { label, value, format = integer.format } = metric;
   return (
-    <div
-      className={cn(
-        "explorer-metric",
-        prominent && "explorer-metric-prominent",
-      )}
-    >
+    <div className="explorer-metric">
       <dt>{label}</dt>
       <dd>
-        {prominent ? (
-          <RollingNumber text={text} />
-        ) : (
+        {value === null ? (
           <>
-            <span aria-hidden>{text}</span>
-            <span className="sr-only">
-              {value === null ? "확인할 수 없음" : text}
-            </span>
+            <span aria-hidden>—</span>
+            <span className="sr-only">확인할 수 없음</span>
           </>
+        ) : (
+          format(value)
         )}
       </dd>
-      {note ? <dd className="explorer-metric-note">{note}</dd> : null}
     </div>
-  );
-}
-
-function RollingNumber({ text }: { text: string }) {
-  const measure = {
-    "--reading-fit": `${160 / Math.max(text.length, 2)}cqw`,
-  } as CSSProperties;
-  return (
-    <>
-      <span className="sr-only">{text === "—" ? "확인할 수 없음" : text}</span>
-      <span className="explorer-number" aria-hidden style={measure}>
-        {Array.from(text, (character, position) => (
-          <span key={position} className="explorer-digit">
-            {/^[0-9]$/.test(character) ? (
-              <span
-                className="explorer-digit-reel"
-                style={
-                  {
-                    "--digit": Number(character),
-                    "--digit-delay": `${Math.min(position, 8) * 35}ms`,
-                  } as CSSProperties
-                }
-              >
-                {digits.map((digit) => (
-                  <span key={digit}>{digit}</span>
-                ))}
-              </span>
-            ) : (
-              character
-            )}
-          </span>
-        ))}
-      </span>
-    </>
   );
 }
 
@@ -775,7 +550,7 @@ function ContentDetails({ result }: { result: DiscoveryResult }) {
       className="explorer-details"
     >
       <div className="explorer-section-heading">
-        <h2 id="explorer-content-title">콘텐츠 성과</h2>
+        <h2 id="explorer-content-title">콘텐츠별 지표</h2>
         <p>{result.items.length}개 수집</p>
       </div>
       <div className="explorer-detail-controls">

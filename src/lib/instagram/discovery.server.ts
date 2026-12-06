@@ -156,9 +156,9 @@ const stageOrder = { connecting: 0, profile: 1, collecting: 2, summarizing: 3 };
 const browserErrors = {
   private: "비공개 계정이라 게시물과 릴스 지표를 볼 수 없어요.",
   restricted:
-    "Instagram이 이 페이지를 공개 브라우저에 표시하지 않았어요. Instagram에서 직접 열어보세요.",
+    "이 프로필을 지금 조회할 수 없어요. Instagram에서 직접 확인해 주세요.",
   unavailable:
-    "공개 프로필 지표를 찾지 못했어요. 아이디와 계정 상태를 확인해 주세요.",
+    "프로필 지표를 찾지 못했어요. 아이디와 계정 상태를 확인해 주세요.",
 };
 
 function browserLookupEnabled() {
@@ -201,7 +201,7 @@ async function resolveDiscovery(
             ? browserErrors.restricted
             : outcome?.state === "ready"
               ? browserErrors.unavailable
-              : "Instagram 공개 조회를 지금 진행할 수 없어요. 잠시 후 다시 시도해 주세요.";
+              : "지금은 Instagram 지표를 불러올 수 없어요. 잠시 후 다시 시도해 주세요.";
       } else {
         const { discoverThroughBrowser, InstagramPageUnavailable } =
           await import("./discovery-browser.server");
@@ -223,8 +223,7 @@ async function resolveDiscovery(
         "Instagram public browser lookup unavailable",
         error instanceof Error ? error.name : "unknown",
       );
-      browserError =
-        "공개 프로필을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.";
+      browserError = "프로필을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.";
     }
   }
   try {
@@ -249,8 +248,8 @@ async function resolveDiscovery(
       (apiUnavailable
         ? "Instagram 조회를 완료하지 못했어요. 잠시 후 다시 시도해 주세요."
         : env("IG_DISCOVERY_ACCESS_TOKEN") && env("IG_DISCOVERY_ACCOUNT_ID")
-          ? "이 계정의 공개 지표를 가져오지 못했어요."
-          : "이 계정의 외부 Instagram 지표를 조회할 수 없어요."),
+          ? "이 계정의 지표를 가져오지 못했어요."
+          : "이 계정의 Instagram 지표를 조회할 수 없어요."),
   };
 }
 
