@@ -142,6 +142,13 @@ const browserErrors = {
     "공개 프로필 지표를 찾지 못했어요. 아이디와 계정 상태를 확인해 주세요.",
 };
 
+function browserLookupEnabled() {
+  const configured = env("IG_DISCOVERY_BROWSER_ENABLED");
+  return configured === undefined
+    ? Boolean(env("VERCEL"))
+    : configured === "true";
+}
+
 async function resolveDiscovery(username: string): Promise<DiscoveryResponse> {
   let apiUnavailable = false;
   let browserError: string | null = null;
@@ -151,22 +158,26 @@ async function resolveDiscovery(username: string): Promise<DiscoveryResponse> {
   } catch {
     apiUnavailable = true;
   }
-  if (env("IG_DISCOVERY_BROWSER_ENABLED") === "true") {
-    const { discoverThroughBrowser, InstagramPageUnavailable } =
-      await import("./discovery-browser.server");
+  if (browserLookupEnabled()) {
     try {
-      return { ok: true, result: await discoverThroughBrowser(username) };
-    } catch (error) {
-      if (
-        error instanceof InstagramPageUnavailable &&
-        error.status === "private"
-      ) {
-        return { ok: false, username, error: browserErrors.private };
+      const { discoverThroughBrowser, InstagramPageUnavailable } =
+        await import("./discovery-browser.server");
+      try {
+        return { ok: true, result: await discoverThroughBrowser(username) };
+      } catch (error) {
+        if (!(error instanceof InstagramPageUnavailable)) throw error;
+        if (error.status === "private") {
+          return { ok: false, username, error: browserErrors.private };
+        }
+        browserError = browserErrors[error.status];
       }
+    } catch (error) {
+      console.warn(
+        "Instagram public browser lookup unavailable",
+        error instanceof Error ? error.name : "unknown",
+      );
       browserError =
-        error instanceof InstagramPageUnavailable
-          ? browserErrors[error.status]
-          : "공개 프로필을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.";
+        "공개 프로필을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.";
     }
   }
   try {
@@ -198,7 +209,7 @@ export function discoverInstagram(
 ): Promise<DiscoveryResponse> {
   const existing = pending.get(username);
   if (existing) return existing;
-  if (pending.size >= 2) {
+  if (pending.size >= (browserLookupEnabled() ? 1 : 2)) {
     return Promise.resolve({
       ok: false,
       username,

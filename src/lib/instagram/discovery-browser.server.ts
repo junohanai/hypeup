@@ -1,5 +1,6 @@
 import {
   chromium,
+  type Browser,
   type BrowserContext,
   type Locator,
   type Page,
@@ -18,7 +19,12 @@ type PageStatus = "ok" | "private" | "restricted" | "unavailable";
 const instagram = "https://www.instagram.com";
 const mediaPath = /^\/(?:[a-z0-9_.]+\/)?(p|reel)\/([\w-]+)\/?$/i;
 const gridLinks = "main a[href], article a[href]";
+const mediaLinks =
+  'main a[href*="/p/"], main a[href*="/reel/"], article a[href*="/p/"], article a[href*="/reel/"]';
 const gridSettleMs = 650;
+const noPosts = /no posts yet|게시물 없음|게시물이 없습니다/i;
+const noReels = /no reels yet|아직 릴스가 없|릴스가 없습니다/i;
+const publicLimit = /log in to (see|view|load) more|더 보려면 로그인/i;
 const metricLabels = {
   likes: /likes?|좋아요/i,
   comments: /comments?|댓글/i,
@@ -90,10 +96,10 @@ async function assertPublicPage(page: Page, url: string, deadline: number) {
   }
   if (
     state.password ||
-    /log in to (continue|see|view)|로그인하면.*볼 수|로그인하여|로그인이 필요/i.test(
+    /log in to (continue|see|view|instagram)|log in or sign up|로그인하면.*볼 수|로그인하여|로그인이 필요/i.test(
       state.modal,
     ) ||
-    /challenge required|confirm you.re human|try again later|log in to (see|view|load) more|로그인하여 계속/i.test(
+    /challenge required|confirm you.re human|try again later|로그인하여 계속/i.test(
       state.text,
     )
   ) {
@@ -177,6 +183,11 @@ async function readVisibleMetrics(anchor: Locator, deadline: number) {
             el.textContent ??
             "",
           text: el.parentElement?.innerText?.trim() ?? "",
+          adjacentText:
+            el.parentElement?.nextElementSibling instanceof HTMLElement &&
+            isVisible(el.parentElement.nextElementSibling)
+              ? el.parentElement.nextElementSibling.innerText.trim()
+              : "",
         }));
       const rows = Array.from(tile.querySelectorAll("ul"))
         .filter(isVisible)
@@ -201,7 +212,7 @@ async function readVisibleMetrics(anchor: Locator, deadline: number) {
       const labeledValue = readLabeledCount(atom.label, label);
       if (labeledValue !== null) return labeledValue;
       if (label.test(atom.label)) {
-        const value = readUiCount(atom.text);
+        const value = readUiCount(atom.text) ?? readUiCount(atom.adjacentText);
         if (value !== null) return value;
       }
     }
@@ -274,14 +285,31 @@ async function readGrid(
   const inspected = new Set<string>();
   let settled = 0;
   let empty = false;
+  const emptyNotice = isReels ? noReels : noPosts;
+  await page
+    .locator(mediaLinks)
+    .or(page.getByText(emptyNotice))
+    .first()
+    .waitFor({ state: "attached", timeout: timeLeft(deadline, 4_000) })
+    .catch(() => undefined);
 
   while (Date.now() < deadline) {
-    const text = await assertPublicPage(page, url, deadline);
-    empty = (
-      isReels
-        ? /no reels yet|아직 릴스가 없|릴스가 없습니다/i
-        : /no posts yet|게시물 없음|게시물이 없습니다/i
-    ).test(text);
+    let text: string;
+    try {
+      text = await assertPublicPage(page, url, deadline);
+    } catch (error) {
+      // Stop at an access wall and keep only what was already visible.
+      // If the profile turns out to be private, return no content.
+      if (
+        !items.size ||
+        (error instanceof InstagramPageUnavailable &&
+          error.status === "private")
+      ) {
+        throw error;
+      }
+      break;
+    }
+    empty = emptyNotice.test(text);
     const grid = await scanGrid(page);
     for (const link of grid.links) {
       const existing = items.get(link.id);
@@ -320,7 +348,7 @@ async function readGrid(
       if (item.kind === "reel")
         item.views = after?.views ?? before?.views ?? item.views;
     }
-    if (Date.now() >= deadline) break;
+    if (Date.now() >= deadline || publicLimit.test(text)) break;
     if (settled >= 2 && grid.atBottom) {
       return {
         items: [...items.values()],
@@ -391,7 +419,7 @@ export async function readPublicInstagramPages(
     context.newPage(),
   ]);
   await openPublicPage(profilePage, base, deadline);
-  const counts = await readProfile(profilePage);
+  const initial = await readProfile(profilePage);
   const reelsUrl = `${base}reels/`;
   const [profile, reels] = await Promise.allSettled([
     readGrid(profilePage, base, false, deadline),
@@ -399,14 +427,32 @@ export async function readPublicInstagramPages(
       readGrid(reelsPage, reelsUrl, true, deadline),
     ),
   ]);
-  if (profile.status === "rejected") throw profile.reason;
-  const { items } = profile.value;
+  if (
+    profile.status === "rejected" &&
+    profile.reason instanceof InstagramPageUnavailable &&
+    profile.reason.status === "private"
+  )
+    throw profile.reason;
+  const items = profile.status === "fulfilled" ? profile.value.items : [];
   const reelItems = reels.status === "fulfilled" ? reels.value.items : [];
+  const refreshed =
+    Date.now() < deadline
+      ? await readProfile(profilePage).catch(() => null)
+      : null;
+  const counts = {
+    followers: refreshed?.followers ?? initial.followers,
+    following: refreshed?.following ?? initial.following,
+    mediaCount: refreshed?.mediaCount ?? initial.mediaCount,
+    avatarUrl: refreshed?.avatarUrl ?? initial.avatarUrl,
+  };
   if (
     !items.length &&
     !reelItems.length &&
-    Object.values(counts).every((value) => value === null)
+    counts.followers === null &&
+    counts.following === null &&
+    counts.mediaCount === null
   ) {
+    if (profile.status === "rejected") throw profile.reason;
     throw new InstagramPageUnavailable("unavailable");
   }
   const merged = new Map(items.map((item) => [item.id, item]));
@@ -417,6 +463,7 @@ export async function readPublicInstagramPages(
       imageUrl: reel.imageUrl ?? existing?.imageUrl ?? null,
       likes: reel.likes ?? existing?.likes ?? null,
       comments: reel.comments ?? existing?.comments ?? null,
+      views: reel.views ?? existing?.views ?? null,
     });
   }
   const reelsAvailable =
@@ -424,7 +471,9 @@ export async function readPublicInstagramPages(
     (reelItems.length > 0 || reels.value.empty || counts.mediaCount === 0);
   const postCountReached =
     counts.mediaCount === null
-      ? profile.value.empty && merged.size === 0
+      ? profile.status === "fulfilled" &&
+        profile.value.empty &&
+        merged.size === 0
       : merged.size >= counts.mediaCount;
   return {
     source: "browser",
@@ -433,6 +482,7 @@ export async function readPublicInstagramPages(
     items: [...merged.values()],
     reelsUnavailable: !reelsAvailable,
     coverage:
+      profile.status === "fulfilled" &&
       profile.value.complete &&
       reelsAvailable &&
       reels.value.complete &&
@@ -442,16 +492,32 @@ export async function readPublicInstagramPages(
   };
 }
 
+let bundledPath: Promise<string> | undefined;
+
+async function openBrowser(): Promise<Browser> {
+  const endpoint = env("IG_DISCOVERY_BROWSER_CDP_URL");
+  if (endpoint) return chromium.connectOverCDP(endpoint, { timeout: 5_000 });
+  const executablePath = env("IG_DISCOVERY_CHROMIUM_PATH");
+  if (executablePath || process.platform !== "linux") {
+    return chromium.launch({ timeout: 5_000, executablePath });
+  }
+  const { default: bundled } = await import("@sparticuz/chromium");
+  bundled.setGraphicsMode = false;
+  bundledPath ??= bundled.executablePath().catch((error) => {
+    bundledPath = undefined;
+    throw error;
+  });
+  return chromium.launch({
+    args: bundled.args,
+    executablePath: await bundledPath,
+    timeout: 5_000,
+  });
+}
+
 export async function discoverThroughBrowser(
   username: string,
 ): Promise<DiscoveryResult> {
-  const endpoint = env("IG_DISCOVERY_BROWSER_CDP_URL");
-  const browser = endpoint
-    ? await chromium.connectOverCDP(endpoint, { timeout: 5_000 })
-    : await chromium.launch({
-        timeout: 5_000,
-        executablePath: env("IG_DISCOVERY_CHROMIUM_PATH"),
-      });
+  const browser = await openBrowser();
   try {
     const context = await browser.newContext({
       locale: "en-US",
@@ -460,6 +526,7 @@ export async function discoverThroughBrowser(
     await context.route("**/*", (route) => {
       const url = new URL(route.request().url());
       if (
+        route.request().resourceType() === "media" ||
         url.protocol !== "https:" ||
         !/(^|\.)(instagram\.com|cdninstagram\.com|fbcdn\.net)$/.test(
           url.hostname,

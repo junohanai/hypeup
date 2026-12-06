@@ -199,6 +199,10 @@ export default defineConfig(({ command, isPreview }) => ({
       ? [
           nitro({
             preset: "vercel",
+            // The executable is resolved next to the package and unpacked
+            // into the function's temporary directory on first use.
+            traceDeps: ["@sparticuz/chromium*"],
+            vercel: { functions: { maxDuration: 60 } },
             routeRules: Object.fromEntries(
               Array.from(pwaAssets, ([path, to]) => [path, { redirect: { to, status: 307 } }]),
             ),
