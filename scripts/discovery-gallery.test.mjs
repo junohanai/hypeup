@@ -3,7 +3,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
-test("Explorer serves slim recent cards and cache-only creator links", async () => {
+test("Explorer serves slim recent cards and cache-only creator and comparison reads", async () => {
   for (const key of [
     "DATABASE_URL",
     "SUPABASE_DB_URL",
@@ -71,7 +71,11 @@ test("Explorer serves slim recent cards and cache-only creator links", async () 
     const { getExplorerGallery } = await server.ssrLoadModule(
       "/src/lib/instagram/discovery-gallery-api.ts",
     );
+    const { getExplorerComparisonCache } = await server.ssrLoadModule(
+      "/src/lib/instagram/discovery-comparison-api.ts",
+    );
     assert.equal(getExplorerGallery.method, "GET");
+    assert.equal(getExplorerComparisonCache.method, "GET");
     const avatar = "https://scontent.fbcdn.net/avatar.jpg";
     const cover = "https://scontent.cdninstagram.com/first-good.jpg?key=cover";
     const handles = Array.from({ length: 13 }, (_, i) => `fixture_${i}`);
@@ -122,7 +126,7 @@ test("Explorer serves slim recent cards and cache-only creator links", async () 
         case when ${lease}::text is null then null else now() + interval '1 minute' end)
       returning analyzed_at`;
     const [saved] = await insert(eligible, 0, "fixture-private-lease-id");
-    await insert(withoutPortrait, 1);
+    const [second] = await insert(withoutPortrait, 1);
     for (const [index, handle] of handles.entries()) {
       if (index >= 2) await insert(resultFor(handle), index);
     }
@@ -184,6 +188,57 @@ test("Explorer serves slim recent cards and cache-only creator links", async () 
         await getExplorerGallery({ data: { creator } }),
         gallery,
       );
+    }
+    const compare = (usernames) =>
+      getExplorerComparisonCache({ data: { usernames } });
+    assert.deepEqual(
+      await compare([
+        "@FIXTURE_1",
+        "expired_creator",
+        "fixture_0",
+        "absent_creator",
+      ]),
+      [
+        {
+          ok: true,
+          result: withoutPortrait,
+          analysis: {
+            analyzedAt: new Date(second.analyzed_at).toISOString(),
+            cached: true,
+          },
+        },
+        {
+          ok: true,
+          result: {
+            ...eligible,
+            items: eligible.items.map(
+              ({ id, kind, likes, comments, views }) => ({
+                id,
+                kind,
+                likes,
+                comments,
+                views,
+                url: "",
+                imageUrl: null,
+              }),
+            ),
+          },
+          analysis: {
+            analyzedAt: new Date(saved.analyzed_at).toISOString(),
+            cached: true,
+          },
+        },
+      ],
+    );
+    for (const invalid of [
+      handles.slice(0, 5),
+      ["fixture_0", "https://www.instagram.com/FIXTURE_0/"],
+      ["fixture_0", "fixture_0/other"],
+      ["fixture_0", "a".repeat(241)],
+      ["lens_fallback", "lease_only", "absent_creator"],
+      [],
+    ]) {
+      assert.deepEqual(await compare(invalid), []);
     }
     assert.equal(globalThis.__galleryDiscoveryImports, 0);
     assert.equal(fetchCalls, 0);

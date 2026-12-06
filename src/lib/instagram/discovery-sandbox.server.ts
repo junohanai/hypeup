@@ -147,11 +147,22 @@ export async function runSignedInDiscovery(
   let step = "lease";
   let response: WorkerResponse = { state: "offline" };
   try {
-    if (
-      (await acquireDiscoveryWorker(config.name, leaseId, job, streaming)) !==
-      "acquired"
-    )
+    const lease = await acquireDiscoveryWorker(
+      config.name,
+      leaseId,
+      job,
+      streaming,
+    );
+    if (lease === "busy") return { state: "busy" } as const;
+    if (lease === "blocked") {
+      if (
+        job === "lookup" &&
+        (await getDiscoveryWorkerSnapshot(config.name)).state === "restricted"
+      ) {
+        return { state: "restricted" } as const;
+      }
       return null;
+    }
     acquired = true;
     const signal = AbortSignal.timeout(totalBudgetMs);
     step = "connect";

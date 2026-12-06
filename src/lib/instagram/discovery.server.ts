@@ -3,6 +3,7 @@ import { env } from "@/lib/env.server";
 import {
   claimDiscoveryAnalysis,
   readDiscoveryAnalysis,
+  readDiscoveryAnalysisConflict,
   releaseDiscoveryAnalysis,
   saveDiscoveryAnalysis,
 } from "./discovery-cache.server";
@@ -182,6 +183,7 @@ async function resolveDiscovery(
 ): Promise<DiscoveryResponse> {
   let apiUnavailable = false;
   let browserError: string | null = null;
+  let browserReason: "busy" | "restricted" | undefined;
   try {
     const profile = await discoverThroughApi(username, onProgress);
     if (profile) return { ok: true, result: profile };
@@ -208,6 +210,9 @@ async function resolveDiscovery(
             reason: "private",
           };
         }
+        if (outcome?.state === "busy" || outcome?.state === "restricted") {
+          browserReason = outcome.state;
+        }
         browserError =
           outcome?.state === "restricted"
             ? browserErrors.restricted
@@ -232,6 +237,7 @@ async function resolveDiscovery(
               reason: "private",
             };
           }
+          if (error.status === "restricted") browserReason = "restricted";
           browserError = browserErrors[error.status];
         }
       }
@@ -257,6 +263,15 @@ async function resolveDiscovery(
       error instanceof Error ? error.message : "unknown error",
     );
   }
+  if (browserReason === "busy") return busySearch(username);
+  if (browserReason === "restricted") {
+    return {
+      ok: false,
+      username,
+      error: browserErrors.restricted,
+      reason: "restricted",
+    };
+  }
   return {
     ok: false,
     username,
@@ -275,6 +290,17 @@ function busySearch(username: string): DiscoveryResponse {
     ok: false,
     username,
     error: "다른 조회가 진행 중이에요. 잠시 후 다시 시도해 주세요.",
+    reason: "busy",
+  };
+}
+
+function cachedResponse(
+  cached: NonNullable<Awaited<ReturnType<typeof readDiscoveryAnalysis>>>,
+): DiscoveryResponse {
+  return {
+    ok: true,
+    result: cached.result,
+    analysis: { analyzedAt: cached.analyzedAt, cached: true },
   };
 }
 
@@ -282,13 +308,7 @@ async function cachedSearch(
   username: string,
 ): Promise<DiscoveryResponse | null> {
   const cached = await readDiscoveryAnalysis(username).catch(() => null);
-  return cached
-    ? {
-        ok: true,
-        result: cached.result,
-        analysis: { analyzedAt: cached.analyzedAt, cached: true },
-      }
-    : null;
+  return cached ? cachedResponse(cached) : null;
 }
 
 async function pendingResult(
@@ -296,11 +316,18 @@ async function pendingResult(
   username: string,
   refresh: boolean,
 ): Promise<DiscoveryResponse> {
-  return (
-    (await result) ??
-    (refresh ? null : await cachedSearch(username)) ??
-    busySearch(username)
+  const resolved = await result;
+  if (resolved) return resolved;
+  const conflict = await readDiscoveryAnalysisConflict(username, refresh).catch(
+    () => null,
   );
+  if (conflict?.cached) return cachedResponse(conflict.cached);
+  if (conflict?.running) return busySearch(username);
+  return {
+    ok: false,
+    username,
+    error: "조회 결과를 가져오지 못했어요. 잠시 후 다시 시도해 주세요.",
+  };
 }
 
 export async function discoverInstagram(

@@ -30,6 +30,7 @@ import { Route as AppPostsRouteImport } from './routes/_app.posts'
 import { Route as AppRatesRouteImport } from './routes/_app.rates'
 import { Route as AppSettingsRouteImport } from './routes/_app.settings'
 import { Route as BrandIndexRouteImport } from './routes/brand.index'
+import { Route as ExploreCompareRouteImport } from './routes/explore_.compare'
 import { Route as AppDealsIdRouteImport } from './routes/_app.deals.$id'
 import { Route as AppInquiriesIndexRouteImport } from './routes/_app.inquiries.index'
 import { Route as AppInquiriesIdRouteImport } from './routes/_app.inquiries.$id'
@@ -155,6 +156,11 @@ const BrandIndexRoute = BrandIndexRouteImport.update({
   path: '/brand/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ExploreCompareRoute = ExploreCompareRouteImport.update({
+  id: '/explore_/compare',
+  path: '/explore/compare',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppDealsIdRoute = AppDealsIdRouteImport.update({
   id: '/deals/$id',
   path: '/deals/$id',
@@ -277,6 +283,7 @@ export interface FileRoutesByFullPath {
   '/posts': typeof AppPostsRouteWithChildren
   '/rates': typeof AppRatesRoute
   '/settings': typeof AppSettingsRoute
+  '/explore/compare': typeof ExploreCompareRoute
   '/brand/': typeof BrandIndexRoute
   '/deals/$id': typeof AppDealsIdRoute
   '/inquiries/$id': typeof AppInquiriesIdRoute
@@ -317,6 +324,7 @@ export interface FileRoutesByTo {
   '/portfolio': typeof AppPortfolioRoute
   '/rates': typeof AppRatesRoute
   '/settings': typeof AppSettingsRoute
+  '/explore/compare': typeof ExploreCompareRoute
   '/brand': typeof BrandIndexRoute
   '/deals/$id': typeof AppDealsIdRoute
   '/inquiries/$id': typeof AppInquiriesIdRoute
@@ -361,6 +369,7 @@ export interface FileRoutesById {
   '/_app/posts': typeof AppPostsRouteWithChildren
   '/_app/rates': typeof AppRatesRoute
   '/_app/settings': typeof AppSettingsRoute
+  '/explore_/compare': typeof ExploreCompareRoute
   '/brand/': typeof BrandIndexRoute
   '/_app/deals/$id': typeof AppDealsIdRoute
   '/_app/inquiries/$id': typeof AppInquiriesIdRoute
@@ -405,6 +414,7 @@ export interface FileRouteTypes {
     | '/posts'
     | '/rates'
     | '/settings'
+    | '/explore/compare'
     | '/brand/'
     | '/deals/$id'
     | '/inquiries/$id'
@@ -445,6 +455,7 @@ export interface FileRouteTypes {
     | '/portfolio'
     | '/rates'
     | '/settings'
+    | '/explore/compare'
     | '/brand'
     | '/deals/$id'
     | '/inquiries/$id'
@@ -488,6 +499,7 @@ export interface FileRouteTypes {
     | '/_app/posts'
     | '/_app/rates'
     | '/_app/settings'
+    | '/explore_/compare'
     | '/brand/'
     | '/_app/deals/$id'
     | '/_app/inquiries/$id'
@@ -521,6 +533,7 @@ export interface RootRouteChildren {
   PrivacyRoute: typeof PrivacyRoute
   TermsRoute: typeof TermsRoute
   UsernameInquiryRoute: typeof UsernameInquiryRoute
+  ExploreCompareRoute: typeof ExploreCompareRoute
   BrandIndexRoute: typeof BrandIndexRoute
   ApiAuthInstagramRoute: typeof ApiAuthInstagramRouteWithChildren
   ApiAuthLogoutRoute: typeof ApiAuthLogoutRoute
@@ -683,6 +696,13 @@ declare module '@tanstack/react-router' {
       path: '/brand'
       fullPath: '/brand/'
       preLoaderRoute: typeof BrandIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/explore_/compare': {
+      id: '/explore_/compare'
+      path: '/explore/compare'
+      fullPath: '/explore/compare'
+      preLoaderRoute: typeof ExploreCompareRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/deals/$id': {
@@ -913,6 +933,7 @@ const rootRouteChildren: RootRouteChildren = {
   PrivacyRoute: PrivacyRoute,
   TermsRoute: TermsRoute,
   UsernameInquiryRoute: UsernameInquiryRoute,
+  ExploreCompareRoute: ExploreCompareRoute,
   BrandIndexRoute: BrandIndexRoute,
   ApiAuthInstagramRoute: ApiAuthInstagramRouteWithChildren,
   ApiAuthLogoutRoute: ApiAuthLogoutRoute,

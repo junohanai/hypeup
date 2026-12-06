@@ -1,0 +1,613 @@
+.explorer-compare-main {
+  padding-bottom: clamp(3rem, 9vw, 7rem);
+}
+
+.explorer-compare-hero {
+  display: grid;
+  justify-items: start;
+  gap: 0.62rem;
+  padding-block: clamp(1.65rem, 5vw, 3.65rem) clamp(1.7rem, 5vw, 3.15rem);
+  border-bottom: 1px solid var(--explorer-rule);
+}
+
+.explorer-compare-kicker {
+  color: var(--explorer-muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.explorer-compare-hero h1 {
+  font-size: clamp(2.35rem, 6.15vw, 4.6rem);
+  font-weight: 730;
+  line-height: 1.06;
+  letter-spacing: -0.07em;
+  word-break: keep-all;
+}
+
+.explorer-compare-intro,
+.explorer-compare-empty-text {
+  color: var(--explorer-muted);
+  font-size: 0.94rem;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+
+.explorer-compare-selection,
+.explorer-compare-results {
+  margin-top: clamp(1.55rem, 4vw, 3rem);
+}
+
+.explorer-compare-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.explorer-compare-heading h2 {
+  font-size: clamp(1.4rem, 3.9vw, 2rem);
+  font-weight: 740;
+  letter-spacing: -0.052em;
+  line-height: 1.15;
+}
+
+.explorer-compare-meta-count {
+  color: var(--explorer-muted);
+  font-size: 0.85rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-compare [data-account="A"] {
+  --compare-account: #264c43;
+}
+
+.explorer-compare [data-account="B"] {
+  --compare-account: #7e4636;
+}
+
+.explorer-compare [data-account="C"] {
+  --compare-account: #475581;
+}
+
+.explorer-compare [data-account="D"] {
+  --compare-account: #735477;
+}
+
+.explorer-compare-accounts,
+.explorer-compare-audience-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.explorer-compare-account {
+  min-width: 0;
+  padding: 0.65rem 0.82rem 0.8rem;
+  border: 1px solid var(--explorer-rule);
+  border-top: 2px solid var(--compare-account);
+  border-radius: 0.5rem;
+  background: var(--explorer-sheet);
+}
+
+.explorer-compare-account[data-editing="true"] {
+  border-color: var(--compare-account);
+}
+
+.explorer-compare-account-top,
+.explorer-compare-account-tools {
+  display: flex;
+  align-items: center;
+}
+
+.explorer-compare-account-top {
+  min-height: 2.75rem;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.explorer-compare-account-tools {
+  margin-inline-end: -0.35rem;
+}
+
+.explorer-compare-account-tools button {
+  display: grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  place-items: center;
+  border-radius: 0.3rem;
+  color: var(--explorer-muted);
+}
+
+.explorer-compare-account-tools button:not(:disabled):hover {
+  background: var(--explorer-paper);
+  color: var(--explorer-ink);
+}
+
+.explorer-compare button:disabled {
+  cursor: not-allowed;
+  opacity: 0.46;
+}
+
+.explorer-compare-letter {
+  display: inline-grid;
+  width: 1.55rem;
+  height: 1.55rem;
+  flex: 0 0 1.55rem;
+  place-items: center;
+  border-radius: 0.27rem;
+  background: var(--compare-account, var(--explorer-ink));
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 730;
+  line-height: 1;
+}
+
+.explorer-compare-account h3 {
+  margin-top: 0.25rem;
+  overflow: hidden;
+  font-size: 1.06rem;
+  font-weight: 730;
+  letter-spacing: -0.035em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-compare-handle {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--explorer-muted);
+  font-size: 0.8rem;
+  line-height: 1.55;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-compare-account-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.45rem;
+  margin-top: 0.55rem;
+  color: var(--explorer-muted);
+  font-size: 0.79rem;
+  line-height: 1.45;
+}
+
+.explorer-compare-account-status span {
+  font-weight: 700;
+}
+
+.explorer-compare-account-status[data-error="true"],
+.explorer-compare-error {
+  color: #8a362c;
+}
+
+.explorer-compare-account-detail {
+  margin-top: 0.3rem;
+  color: var(--explorer-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.explorer-compare-form {
+  width: min(100%, 36rem);
+  margin-top: 1rem;
+}
+
+.explorer-compare-form label {
+  display: block;
+  margin-bottom: 0.36rem;
+  font-size: 0.83rem;
+  font-weight: 680;
+}
+
+.explorer-compare-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.explorer-compare-input-row input {
+  width: 0;
+  min-width: min(100%, 9rem);
+  min-height: 2.75rem;
+  flex: 1 0 9rem;
+  padding: 0.45rem 0.68rem;
+  border: 1px solid var(--explorer-rule);
+  border-radius: 0.4rem;
+  background: var(--explorer-sheet);
+  color: var(--explorer-ink);
+  font-size: 1rem;
+}
+
+.explorer-compare-input-row input:focus-visible {
+  outline: 2px solid var(--explorer-ink);
+  outline-offset: 2px;
+}
+
+.explorer-compare-input-row input[aria-invalid="true"] {
+  border-color: #8a362c;
+}
+
+.explorer-compare-error {
+  margin-top: 0.4rem;
+  font-size: 0.85rem;
+}
+
+.explorer-compare-button,
+.explorer-compare-secondary {
+  display: inline-flex;
+  min-height: 2.75rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38rem;
+  padding: 0.45rem 0.77rem;
+  border: 1px solid var(--explorer-ink);
+  border-radius: 0.4rem;
+  background: var(--explorer-ink);
+  color: var(--explorer-sheet);
+  font-size: 0.86rem;
+  font-weight: 680;
+  line-height: 1.3;
+}
+
+.explorer-compare-secondary {
+  border-color: var(--explorer-rule);
+  background: var(--explorer-sheet);
+  color: var(--explorer-ink);
+}
+
+.explorer-compare-button:not(:disabled):hover {
+  background: #363635;
+}
+
+.explorer-compare-secondary:not(:disabled):hover {
+  border-color: var(--explorer-ink);
+}
+
+.explorer-compare-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  margin-top: 0.9rem;
+  padding-block: 0.65rem;
+  border-top: 1px solid var(--explorer-rule);
+  color: var(--explorer-muted);
+  font-size: 0.84rem;
+  line-height: 1.45;
+  word-break: keep-all;
+}
+
+.explorer-compare-actions strong {
+  color: var(--explorer-ink);
+}
+
+.explorer-compare-waiting {
+  margin-top: 1.15rem;
+  padding: 1rem;
+  border: 1px dashed var(--explorer-rule);
+  border-radius: 0.4rem;
+  color: var(--explorer-muted);
+  font-size: 0.86rem;
+  text-align: center;
+}
+
+.explorer-compare-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.7rem;
+  margin-bottom: 0.75rem;
+}
+
+.explorer-compare-toggle {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 0.18rem;
+  padding: 0.18rem;
+  border: 1px solid var(--explorer-rule);
+  border-radius: 0.45rem;
+  background: var(--explorer-sheet);
+}
+
+.explorer-compare-toggle button {
+  min-height: 2.75rem;
+  padding: 0.35rem 0.63rem;
+  border-radius: 0.28rem;
+  color: var(--explorer-muted);
+  font-size: 0.86rem;
+  font-weight: 680;
+  white-space: nowrap;
+}
+
+.explorer-compare-toggle button[aria-pressed="true"] {
+  background: var(--explorer-ink);
+  color: var(--explorer-sheet);
+}
+
+.explorer-compare-toggle-kind button[aria-pressed="true"] {
+  background: var(--explorer-paper);
+  color: var(--explorer-ink);
+  box-shadow: inset 0 -2px var(--explorer-ink);
+}
+
+.explorer-compare-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.7rem;
+}
+
+.explorer-compare-chart {
+  min-width: 0;
+  padding: clamp(0.9rem, 2.4vw, 1.35rem);
+  border: 1px solid var(--explorer-rule);
+  border-top-color: var(--explorer-ink);
+  border-radius: 0.45rem;
+  background: var(--explorer-sheet);
+}
+
+.explorer-compare-chart h3,
+.explorer-compare-audience h3 {
+  font-size: clamp(1.14rem, 2.45vw, 1.45rem);
+  font-weight: 740;
+  letter-spacing: -0.045em;
+  line-height: 1.2;
+}
+
+.explorer-compare-chart-note,
+.explorer-compare-footnote {
+  margin-top: 0.38rem;
+  color: var(--explorer-muted);
+  font-size: 0.83rem;
+  line-height: 1.47;
+  word-break: keep-all;
+}
+
+.explorer-compare-bars {
+  display: grid;
+  gap: 0.92rem;
+  margin-top: 1.05rem;
+}
+
+.explorer-compare-bar {
+  min-width: 0;
+}
+
+.explorer-compare-bar-label,
+.explorer-compare-chart-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.42rem;
+}
+
+.explorer-compare-bar-label {
+  justify-content: space-between;
+  font-size: 0.86rem;
+}
+
+.explorer-compare-chart-name > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 630;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-compare-bar-label strong {
+  flex-shrink: 0;
+  font-size: 1.03rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-compare-bar-track {
+  height: 0.38rem;
+  margin-top: 0.42rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--explorer-paper);
+}
+
+.explorer-compare-bar-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--compare-account);
+}
+
+.explorer-compare-sample {
+  display: block;
+  margin-top: 0.35rem;
+  color: var(--explorer-muted);
+  font-size: 0.76rem;
+  line-height: 1.35;
+}
+
+.explorer-compare-plot {
+  display: block;
+  width: min(100%, 25rem);
+  margin: 0.8rem auto 0.45rem;
+  overflow: visible;
+  font-family: inherit;
+}
+
+.explorer-compare-plot-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem;
+  margin-top: 0.5rem;
+}
+
+.explorer-compare-plot-toggle button {
+  min-height: 2.75rem;
+  padding: 0.25rem 0.55rem;
+  border-radius: 0.27rem;
+  color: var(--explorer-muted);
+  font-size: 0.77rem;
+  font-weight: 690;
+}
+
+.explorer-compare-plot-toggle button[aria-pressed="true"] {
+  background: var(--explorer-paper);
+  color: var(--explorer-ink);
+  box-shadow: inset 0 -2px var(--explorer-ink);
+}
+
+.explorer-compare-plot-grid {
+  stroke: var(--explorer-rule);
+  stroke-dasharray: 2 3;
+}
+
+.explorer-compare-plot-range {
+  stroke: var(--compare-account);
+  stroke-width: 2.4px;
+  stroke-linecap: round;
+}
+
+.explorer-compare-plot-end {
+  fill: var(--explorer-sheet);
+  stroke: var(--compare-account);
+  stroke-width: 1.3px;
+}
+
+.explorer-compare-plot-median,
+.explorer-compare-plot-letter {
+  fill: var(--compare-account);
+}
+
+.explorer-compare-plot-letter {
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.explorer-compare-plot-tick {
+  fill: var(--explorer-muted);
+  font-size: 11px;
+}
+
+.explorer-compare-no-metric {
+  margin-block: 1.05rem;
+  color: var(--explorer-muted);
+  font-size: 0.86rem;
+}
+
+.explorer-compare-quartiles {
+  width: 100%;
+  margin-top: 0.4rem;
+  border-collapse: collapse;
+  text-align: right;
+  font-size: 0.81rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-compare-quartiles :where(th, td) {
+  padding: 0.36rem 0.25rem;
+  border-top: 1px solid var(--explorer-rule);
+}
+
+.explorer-compare-quartiles th:first-child {
+  text-align: left;
+}
+
+.explorer-compare-quartiles thead {
+  color: var(--explorer-muted);
+  font-weight: 650;
+}
+
+.explorer-compare-quartiles tbody th {
+  color: var(--compare-account);
+}
+
+.explorer-compare-audience {
+  margin-top: clamp(1.25rem, 4vw, 2rem);
+}
+
+.explorer-compare-audience .explorer-compare-heading {
+  margin-bottom: 0;
+}
+
+.explorer-compare-audience-grid {
+  margin-top: 0.78rem;
+}
+
+.explorer-compare-audience-grid li {
+  min-width: 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--explorer-rule);
+  border-radius: 0.45rem;
+  background: var(--explorer-sheet);
+}
+
+.explorer-compare-audience-grid h4 {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  overflow: hidden;
+  font-size: 0.9rem;
+  font-weight: 710;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-compare-audience-grid dl {
+  margin-top: 0.55rem;
+}
+
+.explorer-compare-audience-grid dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.14rem 0.4rem;
+  padding-block: 0.38rem;
+  border-top: 1px solid var(--explorer-rule);
+  font-size: 0.8rem;
+}
+
+.explorer-compare-audience-grid dt {
+  color: var(--explorer-muted);
+}
+
+.explorer-compare-audience-grid dd {
+  font-weight: 690;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 860px) {
+  .explorer-compare-accounts,
+  .explorer-compare-audience-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 660px) {
+  .explorer-compare-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .explorer-compare-actions > div {
+    width: 100%;
+  }
+}
+
+@media (max-width: 350px) {
+  .explorer-compare-accounts,
+  .explorer-compare-audience-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .explorer-compare-bar-track span {
+    transition: width 230ms cubic-bezier(0.2, 0.7, 0.3, 1);
+  }
+}

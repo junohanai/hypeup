@@ -17,8 +17,12 @@ import {
   Search,
 } from "lucide-react";
 import { ExplorerAnalysisProgress } from "@/components/explorer-analysis-progress";
-import { ExplorerBudget } from "@/components/explorer-budget";
-import { ExplorerGallery } from "@/components/explorer-gallery";
+import {
+  AddToComparison,
+  ExplorerCompareLink,
+  ExplorerGallery,
+} from "@/components/explorer-gallery";
+import { ExplorerPerformance } from "@/components/explorer-performance";
 import { LogoMark, Wordmark } from "@/components/logo";
 import { LENS_PUBLIC_ORIGIN } from "@/lib/hypeup/public-origin";
 import type { DiscoveryRecentCreator } from "@/lib/instagram/discovery-gallery";
@@ -26,6 +30,7 @@ import { getExplorerGallery } from "@/lib/instagram/discovery-gallery-api";
 import { summarizeDiscovery } from "@/lib/instagram/discovery-metrics";
 import { streamDiscoverySearch } from "@/lib/instagram/discovery-stream-client";
 import {
+  DISCOVERY_COMPARISON_LIMIT,
   DISCOVERY_QUERY_LENGTH,
   instagramProfileUrl,
   normalizeInstagramHandle,
@@ -87,16 +92,45 @@ const searchStages = {
 type ActiveSearch = Pick<DiscoveryProgress, "stage" | "retrying">;
 
 type SavedAnalysis = Extract<DiscoveryResponse, { ok: true }>;
+type CompareSelection = {
+  handles: string[];
+  message: string;
+  onToggle: (username: string) => void;
+};
 
 function ExploreRoute() {
   const { creator } = Route.useSearch();
   const { recent, analysis } = Route.useLoaderData();
+  const [compareSelection, setCompareSelection] = useState({
+    handles: [] as string[],
+    message: "",
+  });
+
+  function toggleCompare(username: string) {
+    setCompareSelection(({ handles }) => {
+      if (handles.includes(username)) {
+        return {
+          handles: handles.filter((item) => item !== username),
+          message: "",
+        };
+      }
+      if (handles.length >= DISCOVERY_COMPARISON_LIMIT) {
+        return {
+          handles,
+          message: `한 번에 최대 ${DISCOVERY_COMPARISON_LIMIT}명까지 비교할 수 있어요.`,
+        };
+      }
+      return { handles: [...handles, username], message: "" };
+    });
+  }
+
   return (
     <Explore
       key={creator ? `creator:${creator}` : "gallery"}
       creator={creator}
       recent={recent}
       initialAnalysis={analysis}
+      compare={{ ...compareSelection, onToggle: toggleCompare }}
     />
   );
 }
@@ -105,10 +139,12 @@ function Explore({
   creator,
   recent,
   initialAnalysis,
+  compare,
 }: {
   creator?: string;
   recent: DiscoveryRecentCreator[];
   initialAnalysis: SavedAnalysis | null;
+  compare: CompareSelection;
 }) {
   const router = useRouter();
   const [input, setInput] = useState(creator ? `@${creator}` : "");
@@ -327,9 +363,21 @@ function Explore({
             refreshing={requestKind === "refresh"}
             refreshError={refreshError}
             onRefresh={() => void lookup(response.result.username, "refresh")}
+            compare={compare}
           />
         ) : null}
-        {!hasResult ? <ExplorerGallery creators={recent} /> : null}
+        {!hasResult ? (
+          <ExplorerGallery
+            creators={recent}
+            selection={compare.handles}
+            onToggleCompare={compare.onToggle}
+          />
+        ) : null}
+        {compare.message ? (
+          <p className="explorer-selection-notice" role="status">
+            {compare.message}
+          </p>
+        ) : null}
       </main>
       <p className="sr-only" role="status" aria-atomic="true">
         {stageTitle ?? (hasResult ? "분석 결과가 준비됐어요." : "")}
@@ -371,10 +419,11 @@ function createOverview(
     { label: "댓글 합계", value: summary.comments.total },
     { label: "조회수 합계", value: summary.views.total },
     {
-      label: "ROP",
+      label: "ROP (게시물당 반응률)",
       value: summary.reactionsPerFollower,
       format: formatReactionRate,
-      description: "콘텐츠당 평균 반응을 팔로워 수로 나눈 비율",
+      description:
+        "좋아요와 댓글이 모두 확인된 콘텐츠의 평균 반응을 팔로워 수로 나눈 Lens 지표",
     },
     {
       label: "평균 좋아요",
@@ -445,6 +494,7 @@ type ReportControls = {
   refreshing: boolean;
   refreshError: string | null;
   onRefresh: () => void;
+  compare: CompareSelection;
 };
 
 function ExplorerResults({
@@ -461,7 +511,7 @@ function ExplorerResults({
         summary={summary}
         {...controls}
       />
-      <ExplorerBudget result={result} />
+      <ExplorerPerformance result={result} />
       <ContentDetails result={result} />
     </div>
   );
@@ -476,6 +526,7 @@ function DiscoveryReport({
   refreshing,
   refreshError,
   onRefresh,
+  compare,
 }: {
   result: DiscoveryResult;
   summary: ReturnType<typeof summarizeDiscovery>;
@@ -491,23 +542,31 @@ function DiscoveryReport({
     >
       <div className="explorer-section-heading">
         <h2 id="explorer-report-title">분석 결과</h2>
-        <button
-          type="button"
-          className="explorer-refresh-button"
-          disabled={busy}
-          aria-busy={refreshing}
-          onClick={onRefresh}
-        >
-          {refreshing ? (
-            <LoaderCircle
-              className="size-4 motion-safe:animate-spin"
-              aria-hidden
-            />
-          ) : (
-            <RefreshCw className="size-4" aria-hidden />
-          )}
-          {refreshing ? "분석 중" : "새로 분석"}
-        </button>
+        <div className="explorer-report-actions">
+          <AddToComparison
+            username={result.username}
+            selected={compare.handles.includes(result.username)}
+            onToggle={compare.onToggle}
+          />
+          <ExplorerCompareLink selection={compare.handles} />
+          <button
+            type="button"
+            className="explorer-refresh-button"
+            disabled={busy}
+            aria-busy={refreshing}
+            onClick={onRefresh}
+          >
+            {refreshing ? (
+              <LoaderCircle
+                className="size-4 motion-safe:animate-spin"
+                aria-hidden
+              />
+            ) : (
+              <RefreshCw className="size-4" aria-hidden />
+            )}
+            {refreshing ? "분석 중" : "새로 분석"}
+          </button>
+        </div>
       </div>
       <div className="explorer-analysis-meta">
         <p className="explorer-analysis-time">

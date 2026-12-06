@@ -9,9 +9,15 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     "SUPABASE_DB_URL",
     "POSTGRES_URL",
     "POSTGRES_PRISMA_URL",
+    "IG_DISCOVERY_ACCESS_TOKEN",
+    "IG_DISCOVERY_ACCOUNT_ID",
   ]) {
     delete process.env[key];
   }
+  const key = "test-worker";
+  process.env.IG_DISCOVERY_BROWSER_ENABLED = "true";
+  process.env.IG_DISCOVERY_SANDBOX_NAME = key;
+  process.env.IG_DISCOVERY_VIEWER_HANDLE = "worker_viewer";
   const server = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)),
     configFile: false,
@@ -20,7 +26,31 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     resolve: {
       alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) },
     },
+    ssr: { noExternal: ["@vercel/sandbox"] },
     server: { middlewareMode: true, ws: false, watch: null },
+    plugins: [
+      {
+        name: "discovery-worker-test-sdk",
+        enforce: "pre",
+        resolveId(path) {
+          if (path === "virtual:lens-discovery-worker")
+            return "\0discovery-worker-test-files";
+          if (path === "@vercel/sandbox") return "\0discovery-worker-test-sdk";
+          return null;
+        },
+        load(path) {
+          if (path === "\0discovery-worker-test-files")
+            return "export default [];";
+          if (path === "\0discovery-worker-test-sdk")
+            return `export const Sandbox = {
+          get: async () => ({ persistent: true, routes: [], writeFiles: async () => {},
+            runCommand: (options) => globalThis.__testDiscoveryWorkerCommand(options),
+          }),
+        };`;
+          return null;
+        },
+      },
+    ],
   });
   let db;
   try {
@@ -36,7 +66,6 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     } = await server.ssrLoadModule(
       "/src/lib/instagram/discovery-worker-state.server.ts",
     );
-    const key = "test-worker";
     const snapshot = () => getDiscoveryWorkerSnapshot(key);
     const acquire = (id, job = "lookup") =>
       acquireDiscoveryWorker(key, id, job);
@@ -117,6 +146,69 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     assert.equal((await snapshot()).state, "searching");
     await finish("replacement", "ready");
 
+    const { runSignedInDiscovery } = await server.ssrLoadModule(
+      "/src/lib/instagram/discovery-sandbox.server.ts",
+    );
+    const { discoverInstagram } = await server.ssrLoadModule(
+      "/src/lib/instagram/discovery.server.ts",
+    );
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const commands = [];
+    globalThis.__testDiscoveryWorkerCommand = async ({ args }) => {
+      const target = args[5];
+      commands.push(target);
+      entered.resolve();
+      await resume.promise;
+      return {
+        exitCode: 0,
+        stdout: async () =>
+          JSON.stringify({ state: "ready", outcome: "unavailable" }),
+      };
+    };
+    // Seed a fresh, exactly bounded ready gap so module loading above cannot use it up.
+    assert.equal(await acquire("gap-probe", "probe"), "acquired");
+    await finish("gap-probe", "ready");
+    assert.equal((await discoverInstagram("gap_target")).reason, "busy");
+    assert.deepEqual(commands, []);
+    await expireGap();
+    const externalLookup = runSignedInDiscovery(
+      "lookup",
+      "external_target",
+      () => {},
+    );
+    await entered.promise;
+    try {
+      // Simulates another server instance holding the shared worker lease for a
+      // different handle, with no local pending-work entry for that first lookup.
+      assert.equal((await discoverInstagram("second_target")).reason, "busy");
+      assert.deepEqual(commands, ["external_target"]);
+      const [streamingLease] =
+        await sql`select extract(epoch from lease_expires_at - now())::int as remaining
+        from hypeup_discovery_worker where worker_key = ${key}`;
+      assert.ok(
+        streamingLease.remaining > 100 && streamingLease.remaining <= 110,
+      );
+    } finally {
+      resume.resolve();
+    }
+    assert.deepEqual(await externalLookup, {
+      state: "ready",
+      outcome: "unavailable",
+    });
+    assert.equal(await acquire("restriction-probe", "probe"), "acquired");
+    await finish("restriction-probe", "restricted");
+    const blocked = await discoverInstagram("restricted_target");
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.reason, "restricted");
+    await expireGap();
+    assert.equal(await acquire("login-probe", "probe"), "acquired");
+    await finish("login-probe", "needs_login");
+    const signedOut = await discoverInstagram("blocked_target");
+    assert.equal(signedOut.ok, false);
+    assert.equal(signedOut.reason, undefined);
+    assert.deepEqual(commands, ["external_target"]);
+
     await db.transaction(async (tx) => {
       await tx.exec(
         "create role discovery_public_reader; grant select on hypeup_discovery_worker to discovery_public_reader; set local role discovery_public_reader",
@@ -127,6 +219,7 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
       );
     });
   } finally {
+    delete globalThis.__testDiscoveryWorkerCommand;
     await Promise.all([server.close(), db?.close()]);
   }
 });

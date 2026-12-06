@@ -267,17 +267,94 @@
 }
 
 .explorer-gallery h2 {
-  margin-bottom: 1rem;
   font-size: clamp(1.2rem, 2.7vw, 1.75rem);
   font-weight: 730;
   line-height: 1.15;
   letter-spacing: -0.05em;
 }
 
+.explorer-gallery-heading,
+.explorer-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.6rem;
+}
+
+.explorer-gallery-heading {
+  justify-content: space-between;
+}
+
+.explorer-gallery-compare-hint {
+  margin: 0.25rem 0 0.9rem;
+  color: var(--explorer-muted);
+  font-size: 0.8125rem;
+}
+
 .explorer-gallery-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1.15rem clamp(0.75rem, 2.25vw, 1.45rem);
+}
+
+.explorer-gallery-entry {
+  position: relative;
+  min-width: 0;
+}
+
+.explorer-selection-link,
+.explorer-selection-add,
+.explorer-selection-toggle {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding-inline: 0.62rem;
+  border: 1px solid var(--explorer-rule);
+  border-radius: 0.4rem;
+  background: var(--explorer-sheet);
+  color: var(--explorer-ink);
+  font-size: 0.78rem;
+  font-weight: 660;
+  white-space: nowrap;
+}
+
+.explorer-selection-link:hover,
+.explorer-selection-add:hover,
+.explorer-selection-toggle:hover {
+  border-color: var(--explorer-ink);
+}
+
+.explorer-selection-toggle {
+  position: absolute;
+  z-index: 1;
+  top: 0.48rem;
+  right: 0.48rem;
+  width: 2.75rem;
+  padding: 0;
+  border-color: rgb(0 0 0 / 14%);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 94%);
+}
+
+.explorer-selection-toggle[aria-pressed="true"],
+.explorer-selection-add[aria-pressed="true"] {
+  border-color: var(--explorer-ink);
+  background: var(--explorer-ink);
+  color: var(--explorer-sheet);
+}
+
+.explorer-selection-count {
+  color: var(--explorer-muted);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-selection-notice {
+  margin-top: 0.75rem;
+  color: var(--explorer-muted);
+  font-size: 0.82rem;
 }
 
 .explorer-gallery-card {

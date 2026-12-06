@@ -60,6 +60,7 @@ export function prepareDiscoverySearch(
         ok: false,
         username,
         error: "조회 요청이 많아요. 잠시 후 다시 시도해 주세요.",
+        reason: "rate_limited",
       },
     };
   }

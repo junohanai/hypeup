@@ -127,6 +127,10 @@ test("Explorer shares successful analyses and invalidates known private profiles
     behavior = "unavailable";
     assert.equal((await run(true)).ok, false);
     assert.equal((await run()).result.followers, 42);
+    behavior = "restricted";
+    assert.equal((await run(true)).reason, "restricted");
+    assert.equal((await run()).result.followers, 42);
+    behavior = "unavailable";
     await sql`insert into hypeup_user (id, ig_user_id, username) values ('creator', 'ig-creator', ${handle})`;
     await sql`insert into hypeup_page (user_id, username, instagram_handle, is_public)
       values ('creator', 'cache-creator', ${handle}, true)`;
@@ -160,7 +164,7 @@ test("Explorer shares successful analyses and invalidates known private profiles
       true,
     );
     const lookupsBefore = calls;
-    assert.equal((await run(true)).ok, false);
+    assert.equal((await run(true)).reason, "busy");
     assert.equal(calls, lookupsBefore);
     await sql`update hypeup_discovery_analysis set lease_expires_at = now() - interval '1 second' where username = ${handle}`;
     assert.equal(
@@ -197,6 +201,26 @@ test("Explorer shares successful analyses and invalidates known private profiles
 
     behavior = 55;
     assert.equal((await run()).ok, true);
+    const began = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    globalThis.__testDiscoveryAnalysis = async (username, publish) => {
+      ++calls;
+      publish({ stage: "profile" });
+      began.resolve();
+      await resume.promise;
+      return resultFor(username, 58);
+    };
+    const active = run(true);
+    await began.promise;
+    const joining = run(true);
+    const activeCalls = calls;
+    try {
+      assert.equal((await discoverInstagram("parallel.other")).reason, "busy");
+    } finally {
+      resume.resolve();
+    }
+    assert.deepEqual(await active, await joining);
+    assert.equal(calls, activeCalls);
     await db.transaction(async (tx) => {
       await tx.exec(
         "create role explorer_reader; grant select on hypeup_discovery_analysis to explorer_reader; set local role explorer_reader",

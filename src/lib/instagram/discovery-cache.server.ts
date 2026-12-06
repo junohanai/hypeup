@@ -1,5 +1,9 @@
 import { getSql } from "@/lib/db";
-import { instagramImageUrl, type DiscoveryResult } from "./discovery";
+import {
+  DISCOVERY_COMPARISON_LIMIT,
+  instagramImageUrl,
+  type DiscoveryResult,
+} from "./discovery";
 import type { DiscoveryRecentCreator } from "./discovery-gallery";
 
 const MAX_RESULT_BYTES = 1_048_576;
@@ -7,23 +11,68 @@ const MAX_ITEMS = 1_500;
 const GALLERY_CDN_URL =
   "^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])*(cdninstagram[.]com|fbcdn[.]net)/[^[:space:][:cntrl:]]+$";
 const MAX_GALLERY_IMAGE_URL_LENGTH = 4_096;
+type AnalysisRow = { result: DiscoveryResult; analyzed_at: Date | string };
+
+function snapshot(row: AnalysisRow) {
+  return {
+    result: row.result,
+    analyzedAt: new Date(row.analyzed_at).toISOString(),
+  };
+}
 
 export async function readDiscoveryAnalysis(username: string) {
   const sql = await getSql();
-  const [row] = await sql<{
-    result: DiscoveryResult;
-    analyzed_at: Date | string;
-  }>`
+  const [row] = await sql<AnalysisRow>`
     select result, analyzed_at from hypeup_discovery_analysis
     where username = ${username} and analyzed_at > now() - interval '24 hours'
       and result->>'source' in ('api', 'browser')
   `;
-  return row
-    ? {
-        result: row.result,
-        analyzedAt: new Date(row.analyzed_at).toISOString(),
-      }
-    : null;
+  return row ? snapshot(row) : null;
+}
+
+export async function readDiscoveryAnalyses(usernames: string[]) {
+  if (!usernames.length || usernames.length > DISCOVERY_COMPARISON_LIMIT)
+    return [];
+  const sql = await getSql();
+  const rows = await sql.query<AnalysisRow>(
+    `select result, analyzed_at from hypeup_discovery_analysis
+     where username = any($1::text[])
+       and analyzed_at > now() - interval '24 hours'
+       and result->>'source' in ('api', 'browser')
+     order by array_position($1::text[], username)
+     limit $2`,
+    [usernames, DISCOVERY_COMPARISON_LIMIT],
+  );
+  return rows.map(snapshot);
+}
+
+export async function readDiscoveryAnalysisConflict(
+  username: string,
+  refresh: boolean,
+) {
+  const sql = await getSql();
+  const [row] = await sql<{
+    running: boolean | null;
+    result: DiscoveryResult | null;
+    analyzed_at: Date | string | null;
+  }>`
+    select lease_expires_at > now() as running,
+      case when reusable then result end as result,
+      case when reusable then analyzed_at end as analyzed_at
+    from (
+      select lease_expires_at, result, analyzed_at,
+        not ${refresh}::boolean and analyzed_at > now() - interval '24 hours'
+          and result->>'source' in ('api', 'browser') as reusable
+      from hypeup_discovery_analysis where username = ${username}
+    ) as analysis
+  `;
+  return {
+    running: row?.running === true,
+    cached:
+      row?.result && row.analyzed_at
+        ? snapshot({ result: row.result, analyzed_at: row.analyzed_at })
+        : null,
+  };
 }
 
 export async function listRecentDiscoveryCreators(): Promise<

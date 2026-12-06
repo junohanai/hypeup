@@ -1,4 +1,6 @@
 export const DISCOVERY_QUERY_LENGTH = 240;
+export const DISCOVERY_COMPARISON_LIMIT = 4;
+export const DISCOVERY_COMPARISON_GAP_MS = 2_200;
 
 export type DiscoveryItem = {
   id: string;
@@ -32,7 +34,12 @@ export type DiscoveryAnalysis = {
 
 export type DiscoveryResponse =
   | { ok: true; result: DiscoveryResult; analysis?: DiscoveryAnalysis }
-  | { ok: false; error: string; username?: string; reason?: "private" };
+  | {
+      ok: false;
+      error: string;
+      username?: string;
+      reason?: "private" | "busy" | "restricted" | "rate_limited";
+    };
 
 export type DiscoveryProgress = {
   stage: "connecting" | "profile" | "collecting" | "summarizing";
