@@ -654,11 +654,11 @@ function hasMetric(item: DiscoveryItem) {
   return item.likes !== null || item.comments !== null || item.views !== null;
 }
 
-function needsMetrics(item: DiscoveryItem) {
+function needsMetrics(item: DiscoveryItem, isReels: boolean) {
   return (
     item.likes === null ||
     item.comments === null ||
-    (item.kind === "reel" && item.views === null)
+    (isReels && missingReelViews(item))
   );
 }
 
@@ -700,7 +700,7 @@ async function readTile(
     return visible ? fillVisibleMetrics(item, visible) : null;
   };
   await sample(deadline);
-  if (!needsMetrics(item) || Date.now() >= deadline) return;
+  if (!needsMetrics(item, isReels) || Date.now() >= deadline) return;
 
   if (retry) {
     // The idle Reel badge and the hover engagement overlay can be mutually
@@ -713,7 +713,7 @@ async function readTile(
         await page.waitForTimeout(Math.max(0, restUntil - Date.now()));
         if (Date.now() < deadline) await sample(deadline);
       }
-      if (!needsMetrics(item) || Date.now() >= deadline) return;
+      if (!needsMetrics(item, isReels) || Date.now() >= deadline) return;
     }
   }
 
@@ -749,11 +749,14 @@ async function readTile(
     // between the preceding poll and the deadline on the next frame.
     const gainedMetric = await sample(Math.min(deadline, until + 80));
     if (gainedMetric === null) return;
-    if (!needsMetrics(item)) return;
+    if (!needsMetrics(item, isReels)) return;
     // Values usually arrive as one overlay. Give a late companion field a
     // short chance without waiting the full budget on a hidden field.
     if (gainedMetric)
-      until = Math.min(until, Date.now() + (missingReelViews(item) ? 170 : 70));
+      until = Math.min(
+        until,
+        Date.now() + (isReels && missingReelViews(item) ? 170 : 70),
+      );
     const time = until - Date.now();
     if (time <= 0) return;
     await page.waitForTimeout(Math.min(45, time));
@@ -833,6 +836,37 @@ async function readGrid(
       items.set(link.id, item);
       onItem?.(item);
     }
+    if (isReels && Date.now() + 75 < deadline) {
+      const visibleWithoutViews = grid.links
+        .filter((link) => link.visible && missingReelViews(items.get(link.id)!))
+        .slice(0, 24);
+      if (visibleWithoutViews.length) {
+        // Read the resting badges before any hover replaces them. Dispatch
+        // the DOM reads together, without moving or scrolling between tiles.
+        await page.mouse.move(0, 0).catch(() => undefined);
+        const badgeDeadline = Math.min(deadline, Date.now() + 250);
+        const views = await Promise.all(
+          visibleWithoutViews.map((link) =>
+            readVisibleMetrics(
+              page
+                .locator(`a[href=${JSON.stringify(link.href)}]:visible`)
+                .first(),
+              badgeDeadline,
+              true,
+            )
+              .then((metrics) => metrics.views)
+              .catch(() => null),
+          ),
+        );
+        visibleWithoutViews.forEach((link, index) => {
+          const item = items.get(link.id)!;
+          if (item.views === null && views[index] !== null) {
+            item.views = views[index];
+            onItem?.(item);
+          }
+        });
+      }
+    }
     // Work through newly visible tiles before retrying partly measured ones.
     const retries: typeof grid.links = [];
     const reelViewRetries: typeof grid.links = [];
@@ -841,7 +875,7 @@ async function readGrid(
       if (!link.visible) continue;
       const item = items.get(link.id)!;
       const count = attempts.get(link.id) ?? 0;
-      if (!needsMetrics(item) || count >= maxTileAttempts) continue;
+      if (!needsMetrics(item, isReels) || count >= maxTileAttempts) continue;
       if (count) {
         (isReels && hasEngagementWithoutReelViews(item)
           ? reelViewRetries
@@ -884,7 +918,7 @@ async function readGrid(
       if (Date.now() >= deadline) break;
       const item = items.get(link.id)!;
       if (
-        !needsMetrics(item) ||
+        !needsMetrics(item, isReels) ||
         (attempts.get(link.id) ?? 0) >= maxTileAttempts
       )
         continue;
@@ -1039,8 +1073,8 @@ export async function readPublicInstagramPages(
   // deadline for the separate Reels grid so a large Posts grid cannot starve it.
   const profileState = gridState();
   const reservedForReels = Math.min(
-    17_000,
-    Math.floor(Math.max(0, deadline - Date.now()) * 0.37),
+    20_000,
+    Math.floor(Math.max(0, deadline - Date.now()) * 0.4),
   );
   let profile = await settle(() =>
     readGrid(

@@ -47,7 +47,8 @@ test(
     ${tile("noise", `<div class="badge"><span>666</span>${icon("Play")}</div>${badge("7654321", "hidden")}`, evidence(9, 2))}
     ${tile("labeled", '<div class="badge" aria-label="조회수 321">321</div>', evidence(2, 1))}
     ${tile("singular", "", `<span class="inside-badge">${icon("Play")} <span>654</span></span>${evidence(7, 1)}`)}
-    ${tile("rest", badge("789", 'id="rest-badge" hidden'), evidence(20, 6, true))}`,
+    ${tile("rest", badge("789", 'id="rest-badge" hidden'), evidence(20, 6, true))}
+    ${tile("view_first", badge("2,104", 'id="view-first-badge"'), evidence(30, 6))}`,
       `
     document.querySelector('#late a').addEventListener('mouseenter', () => {
       setTimeout(() => document.querySelector('#late-badge').hidden = false, 130);
@@ -56,7 +57,10 @@ test(
     rest.classList.add('resting');
     document.querySelector('#rest a').addEventListener('mouseleave', () => {
       setTimeout(() => rest.hidden = false, 40);
-    }, { once: true });`,
+    }, { once: true });
+    document.querySelectorAll('a').forEach(link => link.addEventListener('mouseenter', () => {
+      document.querySelector('#view-first-badge').hidden = true;
+    }, { once: true }));`,
     );
 
     const server = await createServer({
@@ -109,6 +113,7 @@ test(
         labeled: [2, 1, 321],
         singular: [7, 1, 654],
         rest: [20, 6, 789],
+        view_first: [30, 6, 2104],
       });
       assert.equal(actual.mediaCount, 1200);
       assert.deepEqual(actual.profileSample, {

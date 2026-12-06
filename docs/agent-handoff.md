@@ -73,7 +73,7 @@
 - 각 평균은 해당 수치가 확인된 게시물만 분모에 넣는다. ROP는 좋아요와 댓글을 모두 확인한 게시물의 평균 반응을 팔로워 수로 나눈 값이다. 중복 반응을 세며 고유 반응자 비율이 아니다. 숨겨졌거나 제공되지 않은 수치는 0으로 처리하지 않는다.
 - 조회 순서는 Business Discovery, 공개 웹 조회, Lens 공개 포트폴리오다. Business Discovery에는 기존 Instagram Login 토큰이 아닌 별도 `IG_DISCOVERY_ACCOUNT_ID`, `IG_DISCOVERY_ACCESS_TOKEN`이 필요하다. 공식 API는 공개 프로페셔널 계정용이다. Vercel은 서버용 Chromium으로 공개 화면을 읽는다. `IG_DISCOVERY_BROWSER_ENABLED=false`로 웹 조회를 끌 수 있고, `IG_DISCOVERY_BROWSER_CDP_URL`이 설정되어 있으면 해당 전용 브라우저를 사용한다. 로그인 요구나 접근 차단을 우회하지 않는다. [Meta Business Discovery](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/business-discovery)
 - 로그인 조회를 활성화하면 Business Discovery 다음에 운영 전용 Sandbox 브라우저를 사용한다. 운영 변수 `IG_DISCOVERY_SANDBOX_NAME`과 `IG_DISCOVERY_VIEWER_HANDLE`에 워커 이름과 조회 전용 계정의 @아이디를 넣는다. 팔로잉이 0인 계정만 사용하고 브라우저에서 직접 로그인한다. 비밀번호나 인증 코드를 Lens에 입력하지 않는다. 화면 공유가 열려 있는 동안에는 조회가 실행되지 않는다. 다른 계정으로 제한을 회피하지 않는다.
-- 스트리밍 브라우저 조회는 프로필과 릴스 양쪽에 수집 시간을 배정한다. 화면에 나타나는 지표를 짧게 기다리고, 아직 지표를 읽지 못한 카드만 수집 예산 안에서 다시 확인한다. 공개 화면에서 확인한 값만 집계한다.
+- 스트리밍 브라우저 조회는 프로필과 릴스 양쪽에 수집 시간을 배정한다. 프로필 그리드에서는 좋아요·댓글을 먼저 수집하고, 릴스 그리드에서는 호버 전에 표시된 조회수 배지를 읽는다. 늦게 표시되는 조회수는 기존 수집 시간 안에서 제한적으로 재확인한다. 화면에서 확인한 실제 0과 미확인 값은 구분한다.
 - 같은 계정은 한 프로세스에선 진행 중인 결과를 공유하고, 프로세스가 달라도 Supabase 리스로 중복 수집을 막는다. 운영 전용 브라우저는 계정이 달라도 한 번에 한 건만 받으며 조회 사이 최소 2초를 둔다. 비교 화면은 미저장 건을 2.2초 간격으로 순차 시작한다. 점유 중인 경우에만 한 번 재시도하고, 접근 제한이나 요청 한도에 이르면 남은 조회를 중단한다.
 - `/admin`의 연결 확인은 `IG_DISCOVERY_ADMIN_IG_IDS`에 등록된 실제 Lens 계정에만 허용된다. 처음 연결하거나 로그인이 끊긴 후에는 연결 확인을 한 번 눌러야 새 브라우저 조회가 시작된다. 점검 시각과 마지막 실제 조회 성공 시각은 별개다. 조회 제한을 만나면 재시도 대기 시간이 지나고 관리자가 확인할 때까지 중단된다. Instagram 로그인 정보는 데이터베이스에 저장하지 않는다.
 
