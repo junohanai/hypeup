@@ -12,6 +12,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   Camera,
+  ListOrdered,
   LoaderCircle,
   RefreshCw,
   Search,
@@ -247,35 +248,45 @@ function Explore({
           <LogoMark className="size-8" />
           <Wordmark />
         </Link>
-        {creator ? (
+        <div className="explorer-masthead-actions">
           <Link
-            to="/explore"
-            search={{}}
-            className="explorer-link"
+            to="/explore/batch"
+            search={response?.ok ? { creators: response.result.username } : {}}
+            className="explorer-link explorer-batch-nav"
             preload={false}
           >
-            <ArrowLeft className="size-4" aria-hidden /> 탐색으로
+            <ListOrdered className="size-4" aria-hidden /> 연속 조회
           </Link>
-        ) : hasResult ? (
-          <button
-            type="button"
-            className="explorer-link"
-            disabled={busy}
-            onClick={() => {
-              setResponse(null);
-              setInput("");
-              void router.invalidate({
-                filter: (match) => match.routeId === Route.id,
-              });
-            }}
-          >
-            <ArrowLeft className="size-4" aria-hidden /> 탐색으로
-          </button>
-        ) : (
-          <Link to="/" className="explorer-link">
-            Lens 홈 <ArrowUpRight className="size-4" aria-hidden />
-          </Link>
-        )}
+          {creator ? (
+            <Link
+              to="/explore"
+              search={{}}
+              className="explorer-link"
+              preload={false}
+            >
+              <ArrowLeft className="size-4" aria-hidden /> 탐색으로
+            </Link>
+          ) : hasResult ? (
+            <button
+              type="button"
+              className="explorer-link"
+              disabled={busy}
+              onClick={() => {
+                setResponse(null);
+                setInput("");
+                void router.invalidate({
+                  filter: (match) => match.routeId === Route.id,
+                });
+              }}
+            >
+              <ArrowLeft className="size-4" aria-hidden /> 탐색으로
+            </button>
+          ) : (
+            <Link to="/" className="explorer-link">
+              Lens 홈 <ArrowUpRight className="size-4" aria-hidden />
+            </Link>
+          )}
+        </div>
       </header>
 
       <main className="explorer-width pb-20">

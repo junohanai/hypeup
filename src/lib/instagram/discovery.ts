@@ -1,5 +1,6 @@
 export const DISCOVERY_QUERY_LENGTH = 240;
 export const DISCOVERY_COMPARISON_LIMIT = 4;
+export const DISCOVERY_BATCH_LIMIT = 5;
 export const DISCOVERY_COMPARISON_GAP_MS = 2_200;
 
 export type DiscoveryItem = {

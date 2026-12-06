@@ -30,6 +30,7 @@ import { Route as AppPostsRouteImport } from './routes/_app.posts'
 import { Route as AppRatesRouteImport } from './routes/_app.rates'
 import { Route as AppSettingsRouteImport } from './routes/_app.settings'
 import { Route as BrandIndexRouteImport } from './routes/brand.index'
+import { Route as ExploreBatchRouteImport } from './routes/explore_.batch'
 import { Route as ExploreCompareRouteImport } from './routes/explore_.compare'
 import { Route as AppDealsIdRouteImport } from './routes/_app.deals.$id'
 import { Route as AppInquiriesIndexRouteImport } from './routes/_app.inquiries.index'
@@ -154,6 +155,11 @@ const AppSettingsRoute = AppSettingsRouteImport.update({
 const BrandIndexRoute = BrandIndexRouteImport.update({
   id: '/brand/',
   path: '/brand/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ExploreBatchRoute = ExploreBatchRouteImport.update({
+  id: '/explore_/batch',
+  path: '/explore/batch',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ExploreCompareRoute = ExploreCompareRouteImport.update({
@@ -283,6 +289,7 @@ export interface FileRoutesByFullPath {
   '/posts': typeof AppPostsRouteWithChildren
   '/rates': typeof AppRatesRoute
   '/settings': typeof AppSettingsRoute
+  '/explore/batch': typeof ExploreBatchRoute
   '/explore/compare': typeof ExploreCompareRoute
   '/brand/': typeof BrandIndexRoute
   '/deals/$id': typeof AppDealsIdRoute
@@ -324,6 +331,7 @@ export interface FileRoutesByTo {
   '/portfolio': typeof AppPortfolioRoute
   '/rates': typeof AppRatesRoute
   '/settings': typeof AppSettingsRoute
+  '/explore/batch': typeof ExploreBatchRoute
   '/explore/compare': typeof ExploreCompareRoute
   '/brand': typeof BrandIndexRoute
   '/deals/$id': typeof AppDealsIdRoute
@@ -369,6 +377,7 @@ export interface FileRoutesById {
   '/_app/posts': typeof AppPostsRouteWithChildren
   '/_app/rates': typeof AppRatesRoute
   '/_app/settings': typeof AppSettingsRoute
+  '/explore_/batch': typeof ExploreBatchRoute
   '/explore_/compare': typeof ExploreCompareRoute
   '/brand/': typeof BrandIndexRoute
   '/_app/deals/$id': typeof AppDealsIdRoute
@@ -414,6 +423,7 @@ export interface FileRouteTypes {
     | '/posts'
     | '/rates'
     | '/settings'
+    | '/explore/batch'
     | '/explore/compare'
     | '/brand/'
     | '/deals/$id'
@@ -455,6 +465,7 @@ export interface FileRouteTypes {
     | '/portfolio'
     | '/rates'
     | '/settings'
+    | '/explore/batch'
     | '/explore/compare'
     | '/brand'
     | '/deals/$id'
@@ -499,6 +510,7 @@ export interface FileRouteTypes {
     | '/_app/posts'
     | '/_app/rates'
     | '/_app/settings'
+    | '/explore_/batch'
     | '/explore_/compare'
     | '/brand/'
     | '/_app/deals/$id'
@@ -533,6 +545,7 @@ export interface RootRouteChildren {
   PrivacyRoute: typeof PrivacyRoute
   TermsRoute: typeof TermsRoute
   UsernameInquiryRoute: typeof UsernameInquiryRoute
+  ExploreBatchRoute: typeof ExploreBatchRoute
   ExploreCompareRoute: typeof ExploreCompareRoute
   BrandIndexRoute: typeof BrandIndexRoute
   ApiAuthInstagramRoute: typeof ApiAuthInstagramRouteWithChildren
@@ -696,6 +709,13 @@ declare module '@tanstack/react-router' {
       path: '/brand'
       fullPath: '/brand/'
       preLoaderRoute: typeof BrandIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/explore_/batch': {
+      id: '/explore_/batch'
+      path: '/explore/batch'
+      fullPath: '/explore/batch'
+      preLoaderRoute: typeof ExploreBatchRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/explore_/compare': {
@@ -933,6 +953,7 @@ const rootRouteChildren: RootRouteChildren = {
   PrivacyRoute: PrivacyRoute,
   TermsRoute: TermsRoute,
   UsernameInquiryRoute: UsernameInquiryRoute,
+  ExploreBatchRoute: ExploreBatchRoute,
   ExploreCompareRoute: ExploreCompareRoute,
   BrandIndexRoute: BrandIndexRoute,
   ApiAuthInstagramRoute: ApiAuthInstagramRouteWithChildren,

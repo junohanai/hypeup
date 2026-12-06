@@ -1,5 +1,6 @@
 import { getSql } from "@/lib/db";
 import {
+  DISCOVERY_BATCH_LIMIT,
   DISCOVERY_COMPARISON_LIMIT,
   instagramImageUrl,
   type DiscoveryResult,
@@ -30,9 +31,11 @@ export async function readDiscoveryAnalysis(username: string) {
   return row ? snapshot(row) : null;
 }
 
-export async function readDiscoveryAnalyses(usernames: string[]) {
-  if (!usernames.length || usernames.length > DISCOVERY_COMPARISON_LIMIT)
-    return [];
+async function readDiscoveryAnalysesWithinLimit(
+  usernames: string[],
+  limit: number,
+) {
+  if (!usernames.length || usernames.length > limit) return [];
   const sql = await getSql();
   const rows = await sql.query<AnalysisRow>(
     `select result, analyzed_at from hypeup_discovery_analysis
@@ -41,9 +44,20 @@ export async function readDiscoveryAnalyses(usernames: string[]) {
        and result->>'source' in ('api', 'browser')
      order by array_position($1::text[], username)
      limit $2`,
-    [usernames, DISCOVERY_COMPARISON_LIMIT],
+    [usernames, limit],
   );
   return rows.map(snapshot);
+}
+
+export function readDiscoveryAnalyses(usernames: string[]) {
+  return readDiscoveryAnalysesWithinLimit(
+    usernames,
+    DISCOVERY_COMPARISON_LIMIT,
+  );
+}
+
+export function readBatchDiscoveryAnalyses(usernames: string[]) {
+  return readDiscoveryAnalysesWithinLimit(usernames, DISCOVERY_BATCH_LIMIT);
 }
 
 export async function readDiscoveryAnalysisConflict(

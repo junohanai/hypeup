@@ -51,6 +51,25 @@
   text-underline-offset: 0.2em;
 }
 
+.explorer-masthead-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.25rem clamp(0.45rem, 2.5vw, 1.2rem);
+}
+
+.explorer-masthead-actions .explorer-link {
+  white-space: nowrap;
+}
+
+.explorer-masthead-actions .explorer-batch-nav {
+  padding-inline: clamp(0.55rem, 2vw, 0.85rem);
+  border: 1px solid var(--explorer-rule);
+  border-radius: 0.55rem;
+  background: var(--explorer-sheet);
+}
+
 .explorer-search {
   position: relative;
   isolation: isolate;
