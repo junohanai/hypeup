@@ -41,6 +41,7 @@ import { Route as AppPostsIdRouteImport } from './routes/_app.posts.$id'
 import { Route as ApiAuthInstagramRouteImport } from './routes/api/auth/instagram'
 import { Route as ApiAuthLogoutRouteImport } from './routes/api/auth/logout'
 import { Route as ApiCronDiscoveryRosterRouteImport } from './routes/api/cron/discovery-roster'
+import { Route as ApiCronDiscoveryRosterWakeRouteImport } from './routes/api/cron/discovery-roster-wake'
 import { Route as ApiCronRefreshTokensRouteImport } from './routes/api/cron/refresh-tokens'
 import { Route as ApiExploreSearchRouteImport } from './routes/api/explore/search'
 import { Route as ApiInstagramSyncRouteImport } from './routes/api/instagram/sync'
@@ -213,6 +214,12 @@ const ApiCronDiscoveryRosterRoute = ApiCronDiscoveryRosterRouteImport.update({
   path: '/api/cron/discovery-roster',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiCronDiscoveryRosterWakeRoute =
+  ApiCronDiscoveryRosterWakeRouteImport.update({
+    id: '/api/cron/discovery-roster-wake',
+    path: '/api/cron/discovery-roster-wake',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiCronRefreshTokensRoute = ApiCronRefreshTokensRouteImport.update({
   id: '/api/cron/refresh-tokens',
   path: '/api/cron/refresh-tokens',
@@ -305,6 +312,7 @@ export interface FileRoutesByFullPath {
   '/api/auth/instagram': typeof ApiAuthInstagramRouteWithChildren
   '/api/auth/logout': typeof ApiAuthLogoutRoute
   '/api/cron/discovery-roster': typeof ApiCronDiscoveryRosterRoute
+  '/api/cron/discovery-roster-wake': typeof ApiCronDiscoveryRosterWakeRoute
   '/api/cron/refresh-tokens': typeof ApiCronRefreshTokensRoute
   '/api/explore/search': typeof ApiExploreSearchRoute
   '/api/instagram/sync': typeof ApiInstagramSyncRoute
@@ -348,6 +356,7 @@ export interface FileRoutesByTo {
   '/api/auth/instagram': typeof ApiAuthInstagramRouteWithChildren
   '/api/auth/logout': typeof ApiAuthLogoutRoute
   '/api/cron/discovery-roster': typeof ApiCronDiscoveryRosterRoute
+  '/api/cron/discovery-roster-wake': typeof ApiCronDiscoveryRosterWakeRoute
   '/api/cron/refresh-tokens': typeof ApiCronRefreshTokensRoute
   '/api/explore/search': typeof ApiExploreSearchRoute
   '/api/instagram/sync': typeof ApiInstagramSyncRoute
@@ -395,6 +404,7 @@ export interface FileRoutesById {
   '/api/auth/instagram': typeof ApiAuthInstagramRouteWithChildren
   '/api/auth/logout': typeof ApiAuthLogoutRoute
   '/api/cron/discovery-roster': typeof ApiCronDiscoveryRosterRoute
+  '/api/cron/discovery-roster-wake': typeof ApiCronDiscoveryRosterWakeRoute
   '/api/cron/refresh-tokens': typeof ApiCronRefreshTokensRoute
   '/api/explore/search': typeof ApiExploreSearchRoute
   '/api/instagram/sync': typeof ApiInstagramSyncRoute
@@ -442,6 +452,7 @@ export interface FileRouteTypes {
     | '/api/auth/instagram'
     | '/api/auth/logout'
     | '/api/cron/discovery-roster'
+    | '/api/cron/discovery-roster-wake'
     | '/api/cron/refresh-tokens'
     | '/api/explore/search'
     | '/api/instagram/sync'
@@ -485,6 +496,7 @@ export interface FileRouteTypes {
     | '/api/auth/instagram'
     | '/api/auth/logout'
     | '/api/cron/discovery-roster'
+    | '/api/cron/discovery-roster-wake'
     | '/api/cron/refresh-tokens'
     | '/api/explore/search'
     | '/api/instagram/sync'
@@ -531,6 +543,7 @@ export interface FileRouteTypes {
     | '/api/auth/instagram'
     | '/api/auth/logout'
     | '/api/cron/discovery-roster'
+    | '/api/cron/discovery-roster-wake'
     | '/api/cron/refresh-tokens'
     | '/api/explore/search'
     | '/api/instagram/sync'
@@ -563,6 +576,7 @@ export interface RootRouteChildren {
   ApiAuthInstagramRoute: typeof ApiAuthInstagramRouteWithChildren
   ApiAuthLogoutRoute: typeof ApiAuthLogoutRoute
   ApiCronDiscoveryRosterRoute: typeof ApiCronDiscoveryRosterRoute
+  ApiCronDiscoveryRosterWakeRoute: typeof ApiCronDiscoveryRosterWakeRoute
   ApiCronRefreshTokensRoute: typeof ApiCronRefreshTokensRoute
   ApiExploreSearchRoute: typeof ApiExploreSearchRoute
   ApiInstagramSyncRoute: typeof ApiInstagramSyncRoute
@@ -801,6 +815,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronDiscoveryRosterRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/cron/discovery-roster-wake': {
+      id: '/api/cron/discovery-roster-wake'
+      path: '/api/cron/discovery-roster-wake'
+      fullPath: '/api/cron/discovery-roster-wake'
+      preLoaderRoute: typeof ApiCronDiscoveryRosterWakeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/cron/refresh-tokens': {
       id: '/api/cron/refresh-tokens'
       path: '/api/cron/refresh-tokens'
@@ -979,6 +1000,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAuthInstagramRoute: ApiAuthInstagramRouteWithChildren,
   ApiAuthLogoutRoute: ApiAuthLogoutRoute,
   ApiCronDiscoveryRosterRoute: ApiCronDiscoveryRosterRoute,
+  ApiCronDiscoveryRosterWakeRoute: ApiCronDiscoveryRosterWakeRoute,
   ApiCronRefreshTokensRoute: ApiCronRefreshTokensRoute,
   ApiExploreSearchRoute: ApiExploreSearchRoute,
   ApiInstagramSyncRoute: ApiInstagramSyncRoute,
