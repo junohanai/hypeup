@@ -17,6 +17,10 @@ import {
   getDiscoveryWorkerSnapshot,
 } from "./discovery-worker-state.server";
 import type { DiscoveryAdminStatus } from "./discovery-admin-types";
+import { DISCOVERY_ROSTER_FOLLOWING_LIMIT } from "./discovery-roster-types";
+
+type DiscoveryBrowserConfig = { name: string; viewer: string };
+type BatchDiscoveryJob = "probe" | "lookup" | "following";
 
 const base = "/vercel/sandbox/lens-worker";
 const files = workerSources.map(({ name, content }) => ({
@@ -73,6 +77,28 @@ const responseSchema = z.union([
   }),
   z.object({
     state: z.literal("ready"),
+    outcome: z.literal("following"),
+    following: z
+      .object({
+        handles: z
+          .array(
+            z
+              .string()
+              .max(30)
+              .refine((handle) => normalizeInstagramHandle(handle) === handle),
+          )
+          .max(DISCOVERY_ROSTER_FOLLOWING_LIMIT),
+        total: count,
+        complete: z.boolean(),
+      })
+      .refine(
+        ({ handles, total, complete }) =>
+          new Set(handles).size === handles.length &&
+          (!complete || total === handles.length),
+      ),
+  }),
+  z.object({
+    state: z.literal("ready"),
     outcome: z.enum(["private", "unavailable"]).optional(),
   }),
   z.object({
@@ -116,8 +142,26 @@ export function getSignedInDiscoveryConfig() {
   return { name, viewer };
 }
 
-export async function getSignedInDiscoveryStatus(): Promise<DiscoveryAdminStatus> {
-  const configured = getSignedInDiscoveryConfig();
+function getBatchDiscoveryConfig(): DiscoveryBrowserConfig | null {
+  const name = env("IG_DISCOVERY_BATCH_SANDBOX_NAME");
+  const viewer = normalizeInstagramHandle(
+    env("IG_DISCOVERY_BATCH_VIEWER_HANDLE") ?? "",
+  );
+  if (
+    env("IG_DISCOVERY_BROWSER_ENABLED") === "false" ||
+    !name ||
+    !/^[a-z0-9-]{1,63}$/.test(name) ||
+    !viewer ||
+    name === env("IG_DISCOVERY_SANDBOX_NAME") ||
+    viewer === normalizeInstagramHandle(env("IG_DISCOVERY_VIEWER_HANDLE") ?? "")
+  )
+    return null;
+  return { name, viewer };
+}
+
+async function getDiscoveryBrowserStatus(
+  configured: DiscoveryBrowserConfig | null,
+): Promise<DiscoveryAdminStatus> {
   const empty = {
     lastCheckedAt: null,
     lastSuccessAt: null,
@@ -135,22 +179,64 @@ export async function getSignedInDiscoveryStatus(): Promise<DiscoveryAdminStatus
   }
 }
 
-export async function runSignedInDiscovery(
+export function getSignedInDiscoveryStatus(): Promise<DiscoveryAdminStatus> {
+  return getDiscoveryBrowserStatus(getSignedInDiscoveryConfig());
+}
+
+export function getBatchDiscoveryBrowserStatus(): Promise<DiscoveryAdminStatus> {
+  return getDiscoveryBrowserStatus(getBatchDiscoveryConfig());
+}
+
+export function runSignedInDiscovery(
   job: "probe" | "lookup",
   username?: string,
   onProgress?: DiscoveryProgressListener,
 ) {
-  const config = getSignedInDiscoveryConfig();
-  if (
-    !config ||
-    (job === "lookup" && (!username || username === config.viewer))
-  )
+  return runDiscoveryBrowser(
+    getSignedInDiscoveryConfig(),
+    job,
+    username,
+    onProgress,
+  );
+}
+
+export function runBatchDiscoveryBrowser(
+  job: BatchDiscoveryJob,
+  username?: string,
+) {
+  const target =
+    typeof username === "string" ? normalizeInstagramHandle(username) : null;
+  return runDiscoveryBrowser(
+    getBatchDiscoveryConfig(),
+    job,
+    target ?? undefined,
+    undefined,
+    true,
+  );
+}
+
+async function runDiscoveryBrowser(
+  config: DiscoveryBrowserConfig | null,
+  job: BatchDiscoveryJob,
+  username?: string,
+  onProgress?: DiscoveryProgressListener,
+  batch = false,
+) {
+  if (!config || (job !== "probe" && (!username || username === config.viewer)))
     return null;
   const leaseId = randomUUID();
   const started = Date.now();
   const streaming = job === "lookup" && Boolean(onProgress);
-  const totalBudgetMs = streaming ? 81_000 : 37_000;
-  const commandBudgetMs = streaming ? 72_000 : 34_000;
+  const totalBudgetMs = streaming
+    ? 81_000
+    : job === "following"
+      ? 49_000
+      : 37_000;
+  const commandBudgetMs = streaming
+    ? 72_000
+    : job === "following"
+      ? 44_000
+      : 34_000;
   let acquired = false;
   let step = "lease";
   let response: WorkerResponse = { state: "offline" };
@@ -158,16 +244,21 @@ export async function runSignedInDiscovery(
     const lease = await acquireDiscoveryWorker(
       config.name,
       leaseId,
-      job,
+      job === "probe" ? "probe" : "lookup",
       streaming,
     );
     if (lease === "busy") return { state: "busy" } as const;
     if (lease === "blocked") {
-      if (
-        job === "lookup" &&
-        (await getDiscoveryWorkerSnapshot(config.name)).state === "restricted"
-      ) {
-        return { state: "restricted" } as const;
+      if (batch || job === "lookup") {
+        const { state } = await getDiscoveryWorkerSnapshot(config.name);
+        if (state === "restricted") return { state } as const;
+        if (
+          batch &&
+          (state === "needs_login" ||
+            state === "account_not_eligible" ||
+            state === "offline")
+        )
+          return { state } as const;
       }
       return null;
     }
@@ -219,7 +310,11 @@ export async function runSignedInDiscovery(
     const outcome = responseSchema.parse(
       parseDiscoveryWorkerResult(await command.stdout({ signal })),
     );
-    if ("result" in outcome && outcome.result.username !== username)
+    if (
+      ("result" in outcome &&
+        (job !== "lookup" || outcome.result.username !== username)) ||
+      ("following" in outcome && job !== "following")
+    )
       return response;
     response = outcome;
     if ("diagnostic" in outcome && outcome.diagnostic) {
@@ -234,9 +329,12 @@ export async function runSignedInDiscovery(
         state: response.state,
         durationMs: Date.now() - started,
         recordSuccess:
-          job === "lookup" &&
           response.state === "ready" &&
-          "result" in response,
+          ((job === "lookup" && "result" in response) ||
+            (job === "following" &&
+              "following" in response &&
+              (response.following.complete ||
+                response.following.handles.length > 0))),
         cooldownMs:
           "retryAfterMs" in response ? response.retryAfterMs : undefined,
       }).catch(() => undefined);

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { LoaderCircle, MonitorCog, RefreshCw } from "lucide-react";
+import { DiscoveryRosterAdmin } from "@/components/discovery-roster-admin";
 import { PageHeader } from "@/components/page-header";
 import {
   checkDiscoveryAdminBrowser,
@@ -130,10 +131,10 @@ function AdminPage() {
   }
 
   return (
-    <div className="max-w-3xl">
+    <div className="max-w-6xl">
       <PageHeader
         title="관리자"
-        description="Creator Explorer에서 공개 계정을 조회하는 브라우저의 상태를 확인하세요."
+        description="공개 계정의 개별 조회와 백그라운드 수집 상태를 확인하세요."
       />
       <section
         aria-labelledby="discovery-browser-heading"
@@ -222,6 +223,7 @@ function AdminPage() {
           </div>
         </dl>
       </section>
+      <DiscoveryRosterAdmin />
     </div>
   );
 }

@@ -11,7 +11,7 @@ import { grokPwaPlugin } from "./scripts/grok-pwa-plugin.mjs";
 // @ts-expect-error JS plugin alongside the TS vite config
 import { appEnvPlugin } from "./scripts/app-env-plugin.mjs";
 import { isMigrationFile } from "./scripts/migration-plan.mjs";
-import { compileDiscoveryWorkerSources } from "./scripts/discovery-worker-source.mjs";
+import { compileDiscoveryWorkerSources, discoveryWorkerSourceNames } from "./scripts/discovery-worker-source.mjs";
 
 const pwaAssets = new Map([
   ["/__grok/manifest.webmanifest", "/lens.webmanifest"],
@@ -47,7 +47,7 @@ function lensDiscoveryWorkerSourcePlugin(): Plugin {
     },
     load(source) {
       if (source === resolved) {
-        for (const file of ["discovery", "discovery-page", "discovery-sandbox-runner"])
+        for (const file of discoveryWorkerSourceNames)
           this.addWatchFile(join(process.cwd(), "src/lib/instagram", `${file}.ts`));
         return `export default ${JSON.stringify(compileDiscoveryWorkerSources())};`;
       }

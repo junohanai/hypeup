@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // This tool is for an authenticated operator on their Mac, never a deployment.
-const NAME = "lens-ig-worker";
+const batch = process.argv[2] === "--batch";
+const NAME = batch ? "lens-ig-batch-worker" : "lens-ig-worker";
 const SCOPE = ["--scope", "junoai1707", "--project", "hypeupinsta"];
 const IMAGE = "vercel-labs/screen-relay/sandbox-desktop:0.1.3";
 const VERSION = "1.65.1";
@@ -373,10 +374,10 @@ function seal() {
 }
 
 const actions = { prepare, login, seal };
-const verb = process.argv[2];
-if (process.argv.length !== 3 || !Object.hasOwn(actions, verb)) {
+const verb = process.argv[batch ? 3 : 2];
+if (process.argv.length !== (batch ? 4 : 3) || !Object.hasOwn(actions, verb)) {
   console.error(
-    "사용법  node scripts/lens-discovery-operator.mjs prepare|login|seal",
+    "사용법  node scripts/lens-discovery-operator.mjs [--batch] prepare|login|seal",
   );
   process.exitCode = 2;
 } else {

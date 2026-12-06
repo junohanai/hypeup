@@ -1,0 +1,21 @@
+# Lens 팔로잉 배치 운영
+
+`/admin`에서 `hseoww`, `navi_gate_`, `hxe_rini` 팔로잉을 확인하고 중복 계정을 합쳐 조회한다. 일반 Explorer 브라우저와 별도 브라우저를 사용한다. 새 배치 결과는 관리자 목록에만 저장하며 일반 Explorer 갤러리에 추가하지 않는다.
+
+## 배치 브라우저 연결
+
+1. 일반 Explorer와 다른 Instagram 계정을 준비한다. 기존 조회 브라우저와 동일하게 팔로잉 0인 계정으로 로그인한다.
+2. 운영자 도구 `node scripts/lens-discovery-operator.mjs --batch prepare`로 `lens-ig-batch-worker`를 준비한다. 배치 이름은 일반 워커 이름과 분리되어 있다.
+3. 같은 도구의 `--batch login`으로 열린 브라우저에서 계정 소유자가 직접 로그인한다. 로그인 후 `--batch seal`로 화면 공유를 닫고 브라우저를 저장한다. 비밀번호, 인증 코드, 세션 쿠키를 Lens에 붙여넣지 않는다.
+4. 운영 환경에 `IG_DISCOVERY_BATCH_SANDBOX_NAME=lens-ig-batch-worker`, `IG_DISCOVERY_BATCH_VIEWER_HANDLE`에 해당 계정 이름을 설정한다. 스케줄러에 별도의 `IG_DISCOVERY_BATCH_TICK_SECRET`를 설정한다. Lens의 기존 `CRON_SECRET`도 Vercel Cron 요청에 사용할 수 있다.
+5. `/admin`에서 **수집 브라우저 확인**으로 연결을 확인한다. 별도 스케줄러가 준비되면 **수집 시작**을 누른다.
+
+## 백그라운드 스케줄러
+
+운영자용 상시 실행 환경에서 `node scripts/run-lens-discovery-roster.mjs`를 실행한다. 스케줄러 프로세스에도 위와 같은 배치 시크릿을 환경 변수로 주입한다. 한 번만 실행하는 옵션은 `--once`다. 기본 대상은 `https://www.lens4u.here/api/cron/discovery-roster`이며, 운영자가 명시적으로 지정한 `LENS_DISCOVERY_ROSTER_ORIGIN`으로 바꿀 수 있다. 인증 토큰은 요청 헤더로만 보내고 리디렉션을 따라가지 않는다.
+
+프로젝트에서 분 단위 예약이 가능하면 같은 엔드포인트를 Vercel Cron에 연결할 수도 있다. 기존 예약은 변경하지 않고, 계정·실행 환경을 확인한 뒤 지속 실행 수단을 하나 연결한다. [Vercel Cron 실행 간격](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
+
+예약 실행은 한 번에 소스 계정의 팔로잉 목록 하나 또는 후보 계정 하나만 처리한다. 대기열과 작업 잠금은 DB에 남아 관리자 페이지를 닫아도 실행 상태가 유지된다. 일시 중지하면 새 작업을 시작하지 않고 이미 진행 중인 작업은 결과를 저장할 수 있다. 접근 제한이나 로그인 문제가 있으면 배치를 멈추고 관리자가 연결을 확인한 뒤 재개한다. 일반 브라우저로 자동 전환하지 않는다.
+
+Instagram이 목록을 일부만 표시하면 해당 소스는 `일부 수집`으로 남는다. 같은 배치 카탈로그에 24시간 이내의 저장된 분석이 있으면 재사용한다. 조회에 성공한 계정의 업데이트 시각과 지표 합계는 관리자 카탈로그에 별도로 남고, 원본 게시물이나 비밀번호는 카탈로그에 저장하지 않는다.

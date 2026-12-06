@@ -11,6 +11,7 @@ import {
   readPublicInstagramPages,
   verifyDiscoveryAccount,
 } from "./discovery-page.ts";
+import { readDiscoveryFollowing } from "./discovery-following.ts";
 
 const [, , operation, account, target, mode] = process.argv;
 const viewer = normalizeInstagramHandle(account ?? "");
@@ -35,9 +36,14 @@ function publishProgress(progress: DiscoveryProgress) {
 }
 
 async function run() {
-  if (!viewer || (operation !== "probe" && operation !== "lookup"))
+  if (
+    !viewer ||
+    (operation !== "probe" &&
+      operation !== "lookup" &&
+      operation !== "following")
+  )
     return { state: "offline" };
-  if (operation === "lookup" && (!username || username === viewer)) {
+  if (operation !== "probe" && (!username || username === viewer)) {
     return { state: "ready", outcome: "unavailable" };
   }
 
@@ -68,6 +74,10 @@ async function run() {
     if (accountState !== "ready" || operation === "probe")
       return { state: accountState };
     step = "profile";
+    if (operation === "following") {
+      const following = await readDiscoveryFollowing(context, username!);
+      return { state: "ready", outcome: "following", following };
+    }
     const result = await readPublicInstagramPages(context, username!, {
       stopOnRestriction: true,
       ...(streaming
@@ -86,7 +96,7 @@ async function run() {
       if (error.status === "restricted") {
         return { state: "restricted", retryAfterMs: error.retryAfterMs };
       }
-      if (operation === "lookup")
+      if (operation !== "probe")
         return { state: "ready", outcome: error.status };
       return { state: "account_not_eligible" };
     }

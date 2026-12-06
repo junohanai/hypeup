@@ -43,8 +43,8 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
             return "export default [];";
           if (path === "\0discovery-worker-test-sdk")
             return `export const Sandbox = {
-          get: async () => ({ persistent: true, routes: [], writeFiles: async () => {},
-            runCommand: (options) => globalThis.__testDiscoveryWorkerCommand(options),
+          get: async ({ name }) => ({ persistent: true, routes: [], writeFiles: async () => {},
+            runCommand: (options) => globalThis.__testDiscoveryWorkerCommand(options, name),
           }),
         };`;
           return null;
@@ -146,7 +146,11 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     assert.equal((await snapshot()).state, "searching");
     await finish("replacement", "ready");
 
-    const { runSignedInDiscovery } = await server.ssrLoadModule(
+    const {
+      runSignedInDiscovery,
+      runBatchDiscoveryBrowser,
+      getBatchDiscoveryBrowserStatus,
+    } = await server.ssrLoadModule(
       "/src/lib/instagram/discovery-sandbox.server.ts",
     );
     const { discoverInstagram } = await server.ssrLoadModule(
@@ -208,6 +212,113 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     assert.equal(signedOut.ok, false);
     assert.equal(signedOut.reason, undefined);
     assert.deepEqual(commands, ["external_target"]);
+
+    const batchKey = "test-batch-worker";
+    process.env.IG_DISCOVERY_BATCH_SANDBOX_NAME = key;
+    process.env.IG_DISCOVERY_BATCH_VIEWER_HANDLE = "batch_viewer";
+    assert.equal(
+      (await getBatchDiscoveryBrowserStatus()).state,
+      "unconfigured",
+    );
+    assert.equal(await runBatchDiscoveryBrowser("probe"), null);
+    process.env.IG_DISCOVERY_BATCH_SANDBOX_NAME = batchKey;
+    process.env.IG_DISCOVERY_BATCH_VIEWER_HANDLE = "@WORKER_VIEWER";
+    assert.equal(
+      (await getBatchDiscoveryBrowserStatus()).state,
+      "unconfigured",
+    );
+    process.env.IG_DISCOVERY_BATCH_VIEWER_HANDLE = "batch_viewer";
+    assert.equal((await getBatchDiscoveryBrowserStatus()).state, "waiting");
+    assert.equal(
+      await runBatchDiscoveryBrowser("following", "source_fixture"),
+      null,
+    );
+    assert.equal(
+      await runBatchDiscoveryBrowser("lookup", "@BATCH_VIEWER"),
+      null,
+    );
+    const batchCommands = [];
+    const batchStarted = Promise.withResolvers();
+    const finishBatch = Promise.withResolvers();
+    const followed = {
+      state: "ready",
+      outcome: "following",
+      following: { handles: ["example_a"], total: 3, complete: false },
+    };
+    const reply = (payload) => ({
+      exitCode: 0,
+      stdout: async () => JSON.stringify(payload),
+    });
+    globalThis.__testDiscoveryWorkerCommand = async (
+      { args, timeoutMs },
+      name,
+    ) => {
+      batchCommands.push({
+        name,
+        operation: args[3],
+        viewer: args[4],
+        target: args[5],
+      });
+      if (args[3] === "probe") return reply({ state: "ready" });
+      if (args[3] === "following") {
+        assert.ok(timeoutMs > 30_000 && timeoutMs <= 44_000);
+        batchStarted.resolve();
+        await finishBatch.promise;
+        return reply(followed);
+      }
+      return reply({ state: "restricted", retryAfterMs: 400_000 });
+    };
+    assert.deepEqual(await runBatchDiscoveryBrowser("probe"), {
+      state: "ready",
+    });
+    assert.equal((await getBatchDiscoveryBrowserStatus()).lastSuccessAt, null);
+    const batchGapExpired = () =>
+      sql`update hypeup_discovery_worker set next_start_at = now() - interval '1 second' where worker_key = ${batchKey}`;
+    await batchGapExpired();
+    const working = runBatchDiscoveryBrowser("following", "@SOURCE_FIXTURE");
+    await batchStarted.promise;
+    try {
+      assert.deepEqual(
+        await runBatchDiscoveryBrowser("lookup", "other_target"),
+        { state: "busy" },
+      );
+      assert.equal((await snapshot()).state, "needs_login");
+      assert.equal((await getBatchDiscoveryBrowserStatus()).state, "searching");
+    } finally {
+      finishBatch.resolve();
+    }
+    assert.deepEqual(await working, followed);
+    assert.ok((await getBatchDiscoveryBrowserStatus()).lastSuccessAt);
+    await batchGapExpired();
+    assert.equal(
+      (await runBatchDiscoveryBrowser("lookup", "other_target")).state,
+      "restricted",
+    );
+    assert.deepEqual(
+      await runBatchDiscoveryBrowser("following", "source_fixture"),
+      { state: "restricted" },
+    );
+    assert.deepEqual(batchCommands, [
+      {
+        name: batchKey,
+        operation: "probe",
+        viewer: "batch_viewer",
+        target: "",
+      },
+      {
+        name: batchKey,
+        operation: "following",
+        viewer: "batch_viewer",
+        target: "source_fixture",
+      },
+      {
+        name: batchKey,
+        operation: "lookup",
+        viewer: "batch_viewer",
+        target: "other_target",
+      },
+    ]);
+    assert.equal((await snapshot()).state, "needs_login");
 
     await db.transaction(async (tx) => {
       await tx.exec(
