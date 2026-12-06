@@ -22,6 +22,12 @@ const followingControlName = new RegExp(
 );
 const explicitEmptyList =
   /^(?:not following anyone(?: yet)?|no accounts followed(?: yet)?|팔로잉하는 계정이 없습니다|아직 팔로잉하는 계정이 없어요)[.!]?$/i;
+// Boot and verification have their own outer limits. Only the visible list
+// traversal gets this longer budget to allow for lazy pagination.
+const MAX_FOLLOWING_BUDGET_MS = 70_000;
+const FOLLOWING_PAGE_IDLE_MS = 3_500;
+const FOLLOWING_LOADING_IDLE_MS = 6_000;
+const FOLLOWING_SCROLL_IDLE_MS = 1_350;
 const reservedPaths = [
   "about",
   "accounts",
@@ -138,11 +144,11 @@ async function observeFollowingViewport(
           return false;
         return painted(node);
       };
-      const suggested = Array.from(
+      const suggestionHeadings = Array.from(
         root.querySelectorAll<HTMLElement>(
           'h1, h2, h3, h4, [role="heading"], span, div',
         ),
-      ).find(
+      ).filter(
         (heading) =>
           !heading.children.length &&
           !heading.closest("a") &&
@@ -165,11 +171,6 @@ async function observeFollowingViewport(
           link.origin !== location.origin ||
           handle !== label ||
           reservedSet.has(handle) ||
-          (suggested &&
-            Boolean(
-              suggested.compareDocumentPosition(link) &
-              Node.DOCUMENT_POSITION_FOLLOWING,
-            )) ||
           (row &&
             Array.from(row.querySelectorAll("[aria-label], [title]")).some(
               (marker) =>
@@ -184,28 +185,63 @@ async function observeFollowingViewport(
           return [];
         return [{ link, handle }];
       });
-      const lead =
-        links.find(({ link }) => visible(link))?.link ?? links[0]?.link;
-      let scroller: HTMLElement | null = null;
-      for (
-        let parent = lead?.parentElement;
-        parent && root.contains(parent);
-        parent = parent.parentElement
-      ) {
-        if (
-          parent.clientHeight > 0 &&
-          /^(?:auto|scroll|overlay)$/.test(getComputedStyle(parent).overflowY)
+      const visibleLinks = links.filter(({ link }) => visible(link));
+      const lead = visibleLinks[0]?.link ?? links[0]?.link;
+      const followsHeading = (heading: Element, link: Element) =>
+        Boolean(
+          heading.compareDocumentPosition(link) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        );
+      const scrollOwner = (link: HTMLAnchorElement) => {
+        for (
+          let parent = link.parentElement;
+          parent && root.contains(parent);
+          parent = parent.parentElement
         ) {
-          scroller = parent;
-          break;
+          const candidate = parent;
+          if (
+            candidate.clientHeight > 0 &&
+            candidate.scrollHeight - candidate.clientHeight > 2 &&
+            visible(candidate) &&
+            /^(?:auto|scroll|overlay)$/.test(
+              getComputedStyle(candidate).overflowY,
+            ) &&
+            !suggestionHeadings.some(
+              (heading) =>
+                candidate.contains(heading) && followsHeading(heading, link),
+            )
+          )
+            return candidate;
+          if (candidate === root) break;
         }
-        if (parent === root) break;
+        return null;
+      };
+      let scroller: HTMLElement | null = null;
+      for (const { link } of visibleLinks) {
+        scroller = scrollOwner(link);
+        if (scroller) break;
       }
       const list = scroller ?? lead?.closest('ul, ol, [role="list"]') ?? root;
+      const suggested = suggestionHeadings.find((heading) =>
+        list.contains(heading),
+      );
       const clip = list.getBoundingClientRect();
       const handles = links
-        .filter(({ link }) => list.contains(link) && visible(link, clip))
+        .filter(
+          ({ link }) =>
+            list.contains(link) &&
+            visible(link, clip) &&
+            (!suggested || !followsHeading(suggested, link)),
+        )
         .map(({ handle }) => handle);
+      const loading =
+        list.getAttribute("aria-busy") === "true" ||
+        root.getAttribute("aria-busy") === "true" ||
+        Array.from(
+          root.querySelectorAll(
+            '[aria-busy="true"], [role="progressbar"], progress:not([value])',
+          ),
+        ).some((indicator) => visible(indicator));
       if (scroll && scroller)
         scroller.scrollBy({
           top: Math.max(1, Math.floor(scroller.clientHeight * 0.8)),
@@ -215,6 +251,7 @@ async function observeFollowingViewport(
         handles,
         text: root.innerText.slice(0, 2_000),
         reachedRecommendations: Boolean(suggested && visible(suggested, clip)),
+        loading,
         atBottom:
           !scroller ||
           scroller.scrollTop + scroller.clientHeight >=
@@ -231,13 +268,14 @@ async function observeFollowingViewport(
 export async function readDiscoveryFollowing(
   context: BrowserContext,
   username: string,
-  budgetMs = 27_000,
+  budgetMs = MAX_FOLLOWING_BUDGET_MS,
 ): Promise<DiscoveryFollowing> {
   const target = normalizeInstagramHandle(username);
   if (!target) throw new InstagramPageUnavailable("unavailable");
   const profile = new URL(instagramProfileUrl(target));
   const followingUrl = new URL("following/", profile);
-  const deadline = Date.now() + Math.min(27_000, Math.max(1, budgetMs));
+  const deadline =
+    Date.now() + Math.min(MAX_FOLLOWING_BUDGET_MS, Math.max(1, budgetMs));
   const page = await context.newPage();
   let restricted: InstagramPageUnavailable | undefined;
   const watchNavigation = (response: Awaited<ReturnType<Page["goto"]>>) => {
@@ -359,7 +397,7 @@ export async function readDiscoveryFollowing(
       });
     const seen = new Set<string>();
     const firstRowsDeadline = Math.min(deadline, Date.now() + 4_000);
-    let settled = 0;
+    let idleSince = 0;
     let previous = "";
     while (
       Date.now() + 80 < deadline &&
@@ -394,16 +432,22 @@ export async function readDiscoveryFollowing(
         continue;
       }
       const signature = `${snapshot.position}/${snapshot.height}/${seen.size}`;
-      settled = signature === previous ? settled + 1 : 0;
+      const now = Date.now();
+      if (signature !== previous) idleSince = now;
       previous = signature;
+      const idleLimit = snapshot.loading
+        ? FOLLOWING_LOADING_IDLE_MS
+        : snapshot.atBottom
+          ? FOLLOWING_PAGE_IDLE_MS
+          : FOLLOWING_SCROLL_IDLE_MS;
       if (
-        snapshot.reachedRecommendations ||
-        settled >= 3 ||
+        (snapshot.reachedRecommendations && !snapshot.loading) ||
+        now - idleSince >= idleLimit ||
         seen.size >= DISCOVERY_ROSTER_FOLLOWING_LIMIT
       )
         break;
       if (Date.now() + 80 >= deadline) break;
-      if (!snapshot.atBottom)
+      if (!snapshot.atBottom && !snapshot.reachedRecommendations)
         if (
           !(await observeFollowingViewport(dialog, deadline, true).catch(
             (error: unknown) => {

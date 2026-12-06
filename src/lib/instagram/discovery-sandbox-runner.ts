@@ -12,6 +12,7 @@ import {
   verifyDiscoveryAccount,
 } from "./discovery-page.ts";
 import { readDiscoveryFollowing } from "./discovery-following.ts";
+import { DISCOVERY_ROSTER_FOLLOWING_SCAN_MS } from "./discovery-roster-types.ts";
 
 const [, , operation, account, target, mode] = process.argv;
 const viewer = normalizeInstagramHandle(account ?? "");
@@ -75,7 +76,11 @@ async function run() {
       return { state: accountState };
     step = "profile";
     if (operation === "following") {
-      const following = await readDiscoveryFollowing(context, username!);
+      const following = await readDiscoveryFollowing(
+        context,
+        username!,
+        DISCOVERY_ROSTER_FOLLOWING_SCAN_MS,
+      );
       return { state: "ready", outcome: "following", following };
     }
     const result = await readPublicInstagramPages(context, username!, {

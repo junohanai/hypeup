@@ -261,7 +261,7 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
       });
       if (args[3] === "probe") return reply({ state: "ready" });
       if (args[3] === "following") {
-        assert.ok(timeoutMs > 30_000 && timeoutMs <= 44_000);
+        assert.ok(timeoutMs > 70_000 && timeoutMs <= 88_000);
         batchStarted.resolve();
         await finishBatch.promise;
         return reply(followed);
@@ -278,6 +278,12 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     const working = runBatchDiscoveryBrowser("following", "@SOURCE_FIXTURE");
     await batchStarted.promise;
     try {
+      const [followingLease] =
+        await sql`select extract(epoch from lease_expires_at - now())::int as remaining
+        from hypeup_discovery_worker where worker_key = ${batchKey}`;
+      assert.ok(
+        followingLease.remaining > 95 && followingLease.remaining <= 110,
+      );
       assert.deepEqual(
         await runBatchDiscoveryBrowser("lookup", "other_target"),
         { state: "busy" },

@@ -7,6 +7,7 @@ export const DISCOVERY_ROSTER_SOURCES = [
 ] as const;
 export const DISCOVERY_ROSTER_PAGE_SIZE = 25;
 export const DISCOVERY_ROSTER_FOLLOWING_LIMIT = 2_000;
+export const DISCOVERY_ROSTER_FOLLOWING_SCAN_MS = 68_000;
 
 export type RosterRunState = "running" | "paused" | "completed";
 export type RosterTaskState =

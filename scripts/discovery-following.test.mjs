@@ -111,6 +111,77 @@ const relationshipOnlyFixture = `<!doctype html><meta charset="utf-8">
   </header>
   <script>${observeRelationshipControls}</script>`;
 
+function scrollerFixture(
+  handles,
+  { nested = false, append = [], outsideRecommendations = false } = {},
+) {
+  const rows = handles
+    .map((handle) =>
+      nested
+        ? `<li><div class="row-wrapper"><a href="/${handle}/">${handle}</a></div></li>`
+        : row(handle),
+    )
+    .join("");
+  return `<!doctype html><meta charset="utf-8">
+    ${styles}
+    <style>
+      #outer{height:112px;overflow-y:auto}
+      #outer ul{height:auto;overflow:visible;margin:0}
+      #inner,.row-wrapper{overflow-y:auto}
+      .row-wrapper{height:40px}
+    </style>
+    <header><a id="following" href="#">${handles.length + append.length} following</a></header>
+    <div id="following-dialog" role="dialog" aria-labelledby="following-title" hidden>
+      <h2 id="following-title">Following</h2>
+      ${outsideRecommendations ? '<section><h3>Suggested for you</h3><a href="/outside_suggestion/">outside_suggestion</a></section>' : ""}
+      <div id="outer">
+        ${nested ? '<div id="inner">' : ""}
+        <ul id="accounts">${rows}</ul>
+        ${nested ? "</div>" : ""}
+      </div>
+      <p id="loading" role="status" hidden>Loading accounts…</p>
+    </div>
+    <script>
+      const outer = document.querySelector('#outer');
+      const accounts = document.querySelector('#accounts');
+      const inner = document.querySelector('#inner');
+      const rowWrapper = document.querySelector('.row-wrapper');
+      const delayed = ${JSON.stringify(append.map((handle) => row(handle)).join(""))};
+      const emit = (name, detail) =>
+        window.recordFollowingFixtureEvent(name, location.pathname, detail);
+      document.querySelector('#following').addEventListener('click', (event) => {
+        event.preventDefault();
+        document.querySelector('#following-dialog').hidden = false;
+        if (inner && rowWrapper) emit('scroller-geometry', {
+          outerHeight: outer.clientHeight, outerScrollHeight: outer.scrollHeight,
+          innerHeight: inner.clientHeight, innerScrollHeight: inner.scrollHeight,
+          rowHeight: rowWrapper.clientHeight, rowScrollHeight: rowWrapper.scrollHeight,
+        });
+      });
+      let reported = false;
+      let waiting = false;
+      outer.addEventListener('scroll', () => {
+        if (!reported && outer.scrollTop > 0) {
+          reported = true;
+          emit('outer-scroll', { outer: outer.scrollTop, inner: inner?.scrollTop ?? 0, row: rowWrapper?.scrollTop ?? 0 });
+        }
+        if (!delayed || waiting || outer.scrollTop + outer.clientHeight < outer.scrollHeight - 2) return;
+        waiting = true;
+        const loading = document.querySelector('#loading');
+        outer.setAttribute('aria-busy', 'true');
+        loading.hidden = false;
+        const startedAt = performance.now();
+        emit('bottom-loading');
+        setTimeout(() => {
+          accounts.insertAdjacentHTML('beforeend', delayed);
+          outer.removeAttribute('aria-busy');
+          loading.hidden = true;
+          emit('bottom-appended', performance.now() - startedAt);
+        }, 1750);
+      });
+    </script>`;
+}
+
 test(
   "following handles native and delayed in-place dialogs without touching relationship controls or access walls",
   {
@@ -118,7 +189,7 @@ test(
       process.env.LENS_TEST_BROWSER !== "1" &&
       "Set LENS_TEST_BROWSER=1 to run the network-blocked Chromium fixture",
   },
-  async () => {
+  async (t) => {
     const all = [
       "fixture_alpha",
       "fixture_beta",
@@ -142,6 +213,14 @@ test(
       "<h3>Suggested for you</h3>",
       row("suggested_row"),
     ].join("");
+    const nestedHandles = Array.from(
+      { length: 16 },
+      (_, index) => `nested_fixture_${index + 1}`,
+    );
+    const delayedHandles = Array.from(
+      { length: 9 },
+      (_, index) => `delayed_fixture_${index + 1}`,
+    );
     const fixtures = new Map([
       [
         "/fixture_complete/",
@@ -172,6 +251,22 @@ test(
         "/fixture_429/",
         { body: "Rate limited", status: 429, headers: { "retry-after": "21" } },
       ],
+      [
+        "/fixture_nested_overflow/",
+        { body: scrollerFixture(nestedHandles, { nested: true }) },
+      ],
+      [
+        "/fixture_delayed_bottom/",
+        {
+          body: scrollerFixture(delayedHandles.slice(0, 5), {
+            append: delayedHandles.slice(5),
+          }),
+        },
+      ],
+      [
+        "/fixture_outside_recs/",
+        { body: scrollerFixture(all, { outsideRecommendations: true }) },
+      ],
     ]);
     const server = await createServer({
       root: fileURLToPath(new URL("../", import.meta.url)),
@@ -195,7 +290,10 @@ test(
       const events = [];
       await context.exposeFunction(
         "recordFollowingFixtureEvent",
-        (name, path) => events.push([name, path]),
+        (name, path, detail) =>
+          events.push(
+            detail === undefined ? [name, path] : [name, path, detail],
+          ),
       );
       const visited = [];
       const rejected = [];
@@ -250,6 +348,73 @@ test(
       await assert.rejects(
         readDiscoveryFollowing(context, "fixture_429", 5_000),
         { status: "restricted", retryAfterMs: 21_000 },
+      );
+      await t.test("scrolls past non-scrolling overflow wrappers", async () => {
+        const actual = await readDiscoveryFollowing(
+          context,
+          "fixture_nested_overflow",
+          8_000,
+        );
+        const path = "/fixture_nested_overflow/";
+        const geometry = events.find(
+          ([name, at]) => name === "scroller-geometry" && at === path,
+        )?.[2];
+        const scroll = events.find(
+          ([name, at]) => name === "outer-scroll" && at === path,
+        )?.[2];
+        assert.ok(geometry);
+        assert.equal(geometry.innerHeight, geometry.innerScrollHeight);
+        assert.equal(geometry.rowHeight, geometry.rowScrollHeight);
+        assert.ok(geometry.outerScrollHeight > geometry.outerHeight);
+        assert.ok(scroll?.outer > 0, "Only the real outer viewport can scroll");
+        assert.equal(scroll.inner, 0);
+        assert.equal(scroll.row, 0);
+        assert.deepEqual(actual, {
+          handles: nestedHandles,
+          total: nestedHandles.length,
+          complete: true,
+        });
+      });
+      await t.test(
+        "keeps reading while the next bottom page loads",
+        async () => {
+          const actual = await readDiscoveryFollowing(
+            context,
+            "fixture_delayed_bottom",
+            8_000,
+          );
+          const path = "/fixture_delayed_bottom/";
+          assert.ok(
+            events.some(
+              ([name, at]) => name === "bottom-loading" && at === path,
+            ),
+          );
+          const appended = events.find(
+            ([name, at]) => name === "bottom-appended" && at === path,
+          )?.[2];
+          assert.ok(
+            appended >= 1_650,
+            "The next rows really appeared after the old idle cutoff",
+          );
+          assert.deepEqual(actual, {
+            handles: delayedHandles,
+            total: delayedHandles.length,
+            complete: true,
+          });
+        },
+      );
+      await t.test(
+        "ignores recommendations outside the account scroller",
+        async () => {
+          assert.deepEqual(
+            await readDiscoveryFollowing(
+              context,
+              "fixture_outside_recs",
+              8_000,
+            ),
+            { handles: all, total: all.length, complete: true },
+          );
+        },
       );
       assert.deepEqual(visited, [...fixtures.keys()]);
       assert.deepEqual(rejected, []);

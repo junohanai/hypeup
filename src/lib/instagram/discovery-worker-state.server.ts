@@ -49,12 +49,13 @@ export async function getDiscoveryWorkerSnapshot(
 export async function acquireDiscoveryWorker(
   workerKey: string,
   leaseId: string,
-  job: "lookup" | "probe",
+  job: "lookup" | "probe" | "following",
   streaming = false,
 ): Promise<"acquired" | "busy" | "blocked"> {
   const sql = await getSql();
   const probe = job === "probe";
-  const leaseSeconds = job === "lookup" && streaming ? 110 : 65;
+  const leaseSeconds =
+    job === "following" || (job === "lookup" && streaming) ? 110 : 65;
   const [acquired] = await sql.query<{ worker_key: string }>(
     `insert into hypeup_discovery_worker as worker (worker_key, lease_id, lease_expires_at)
      select $1, $2, clock_timestamp() + $4::int * interval '1 second'

@@ -227,15 +227,17 @@ async function runDiscoveryBrowser(
   const leaseId = randomUUID();
   const started = Date.now();
   const streaming = job === "lookup" && Boolean(onProgress);
+  // Only source lists get a longer window for Instagram's lazy pages. Keep
+  // it below the browser lease, scheduler request and Vercel function limits.
   const totalBudgetMs = streaming
     ? 81_000
     : job === "following"
-      ? 49_000
+      ? 95_000
       : 37_000;
   const commandBudgetMs = streaming
     ? 72_000
     : job === "following"
-      ? 44_000
+      ? 88_000
       : 34_000;
   let acquired = false;
   let step = "lease";
@@ -244,7 +246,7 @@ async function runDiscoveryBrowser(
     const lease = await acquireDiscoveryWorker(
       config.name,
       leaseId,
-      job === "probe" ? "probe" : "lookup",
+      job,
       streaming,
     );
     if (lease === "busy") return { state: "busy" } as const;
