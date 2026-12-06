@@ -79,16 +79,29 @@ export async function controlDiscoveryRosterRun(
     );
   } else if (action === "pause" || action === "resume") {
     const pause = action === "pause";
-    await sql`
+    const [transition] = await sql<{ resumed: boolean }>`
       update hypeup_discovery_roster_run
       set state = ${pause ? "paused" : "running"}, message = null, updated_at = now()
       where state = ${pause ? "running" : "paused"}
+      returning true as resumed
     `;
+    if (!pause && transition?.resumed) {
+      // This schedules a request, not browser work in the admin invocation.
+      // The standby clock retries if dispatch is temporarily unavailable.
+      await sql`select public.enqueue_hypeup_discovery_roster_wake()`.catch(
+        () => {
+          console.warn(
+            "Explorer roster wake could not be enqueued after resume",
+          );
+        },
+      );
+    }
   }
 }
 
 export async function claimDiscoveryRosterTask(
   allowWork = true,
+  source: "primary" | "backup" = "primary",
 ): Promise<RosterClaim | null> {
   const sql = await getSql();
   const leaseId = randomUUID();
@@ -98,6 +111,14 @@ export async function claimDiscoveryRosterTask(
       values (true, clock_timestamp())
       on conflict (singleton) do update set
         last_tick_at = greatest(hypeup_discovery_roster_scheduler.last_tick_at, excluded.last_tick_at)
+    ), primary_heartbeat as (
+      update hypeup_discovery_roster_wake
+      set primary_seen_at = clock_timestamp()
+      where singleton and $1::boolean and $4::boolean and exists (
+        select 1 from hypeup_discovery_roster_run run
+        join hypeup_discovery_roster_job job on job.run_id = run.id
+        where run.state = 'running' and job.state in ('queued', 'running')
+      )
     ), candidate as materialized (
       select run.id as run_id, run.lease_version, job.id as job_id
       from hypeup_discovery_roster_run run
@@ -128,9 +149,39 @@ export async function claimDiscoveryRosterTask(
     set state = 'running', attempts = job.attempts + 1, updated_at = clock_timestamp()
     from leased where job.run_id = leased.id and job.id = leased.current_job_id
     returning leased.id as "runId", job.kind, job.username, job.attempts`,
-    [allowWork, leaseId, LEASE_SECONDS],
+    [allowWork, leaseId, LEASE_SECONDS, source === "primary"],
   );
   return row ? { ...row, leaseId } : null;
+}
+
+export async function hasPendingDiscoveryRosterWork(): Promise<boolean> {
+  const sql = await getSql();
+  const [row] = await sql<{ pending: boolean }>`
+    select exists (
+      select 1 from hypeup_discovery_roster_run run
+      join hypeup_discovery_roster_job job on job.run_id = run.id
+      where run.state = 'running' and job.state in ('queued', 'running')
+    ) as pending
+  `;
+  return row?.pending === true;
+}
+
+export async function consumeDiscoveryRosterWakeTicket(
+  ticket: string,
+): Promise<boolean> {
+  const sql = await getSql();
+  const [row] = await sql<{ accepted: boolean }>`
+    update hypeup_discovery_roster_wake
+    set ticket = null, ticket_expires_at = null
+    where singleton and ticket = ${ticket} and ticket_expires_at > clock_timestamp()
+      and (primary_seen_at is null or primary_seen_at <= clock_timestamp() - interval '120 seconds')
+      and exists (
+        select 1 from hypeup_discovery_roster_run run
+        where run.state = 'running' and coalesce(run.lease_expires_at <= clock_timestamp(), true)
+      )
+    returning true as accepted
+  `;
+  return row?.accepted === true;
 }
 
 type FinishData = {

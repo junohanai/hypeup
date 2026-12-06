@@ -66,6 +66,9 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
         calls.push(["claim", allowed]);
         return source;
       },
+      async hasPendingWork() {
+        return false;
+      },
       async finish(job, result, publication) {
         outcomes.push([job, result, publication]);
         return true;
@@ -108,6 +111,18 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
       ["claim", true],
       ["following", "hseoww"],
     ]);
+    assert.deepEqual(
+      await executeDiscoveryRosterTick({
+        ...deps,
+        claim: async () => null,
+        hasPendingWork: async () => true,
+      }),
+      { state: "deferred" },
+    );
+    assert.deepEqual(
+      await executeDiscoveryRosterTick({ ...deps, claim: async () => null }),
+      { state: "idle" },
+    );
 
     const targetDeps = { ...deps, claim: async () => target };
     const noBrowser = () => assert.fail("No browser call is expected");
@@ -276,6 +291,7 @@ test("roster batch gates cached and live lookups at 5,000 without publishing or 
       const tick = await executeDiscoveryRosterTick({
         configured: true,
         claim: async () => target,
+        hasPendingWork: async () => false,
         async cachedMetrics(username) {
           calls.push(["cache", username]);
           return cache[reads++] ?? null;

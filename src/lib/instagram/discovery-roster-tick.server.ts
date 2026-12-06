@@ -57,6 +57,7 @@ type StoredMetrics = { metrics: RosterMetrics; analyzedAt: string };
 type RosterTickDeps = {
   configured: boolean;
   claim: (allowWork: boolean) => Promise<RosterClaim | null>;
+  hasPendingWork: () => Promise<boolean>;
   finish: (
     claim: RosterClaim,
     outcome: RosterFinish,
@@ -182,7 +183,8 @@ export async function executeDiscoveryRosterTick(
 ): Promise<RosterTickState> {
   const task = await deps.claim(deps.configured);
   if (!deps.configured) return { state: "unconfigured" };
-  if (!task) return { state: "idle" };
+  if (!task)
+    return { state: (await deps.hasPendingWork()) ? "deferred" : "idle" };
   const claimed = task;
   let analysisClaimed = false;
   let publication: DiscoveryAnalysisPublication | undefined;
@@ -315,7 +317,9 @@ export async function executeDiscoveryRosterTick(
   }
 }
 
-export async function runDiscoveryRosterTick() {
+export async function runDiscoveryRosterTick(
+  source: "primary" | "backup" = "primary",
+) {
   const [store, browser, cache] = await Promise.all([
     import("./discovery-roster.server"),
     import("./discovery-sandbox.server"),
@@ -324,7 +328,8 @@ export async function runDiscoveryRosterTick() {
   const status = await browser.getBatchDiscoveryBrowserStatus();
   return executeDiscoveryRosterTick({
     configured: status.mode === "signed_in_browser",
-    claim: store.claimDiscoveryRosterTask,
+    claim: (allowWork) => store.claimDiscoveryRosterTask(allowWork, source),
+    hasPendingWork: store.hasPendingDiscoveryRosterWork,
     finish: store.finishDiscoveryRosterTask,
     async cachedMetrics(username) {
       const cached = await cache.readDiscoveryAnalysis(username);

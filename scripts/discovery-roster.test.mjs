@@ -73,6 +73,7 @@ test("the discovery roster fences leases, deduplicates sources, and protects its
       finishDiscoveryRosterTask: finish,
       getDiscoveryRosterState: status,
       getFreshDiscoveryRosterMetrics: cached,
+      consumeDiscoveryRosterWakeTicket: useWake,
       listDiscoveryRosterAccounts: list,
     } = await server.ssrLoadModule(
       "/src/lib/instagram/discovery-roster.server.ts",
@@ -92,7 +93,7 @@ test("the discovery roster fences leases, deduplicates sources, and protects its
       where starts_with(relname, 'hypeup_discovery_roster_') and relkind = 'r'
         and relrowsecurity and not has_table_privilege('roster_test_client', oid, 'select')
     `;
-    assert.equal(security.protected_tables, 5);
+    assert.equal(security.protected_tables, 6);
 
     const page = (options = {}) =>
       list({
@@ -120,11 +121,28 @@ test("the discovery roster fences leases, deduplicates sources, and protects its
       ["hseoww", "navi_gate_", "hxe_rini"],
     );
     assert.equal(await claim(false), null);
+    const [wake] =
+      await sql`select public.reserve_hypeup_discovery_roster_wake() as ticket`;
+    assert.match(wake.ticket, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(
+      (
+        await Promise.all([useWake(wake.ticket), useWake(wake.ticket)])
+      ).toSorted(),
+      [false, true],
+    );
+    assert.equal((await status()).run.current, null);
+    assert.equal(await claim(false, "backup"), null);
+    const [beforePrimary] =
+      await sql`select primary_seen_at from hypeup_discovery_roster_wake`;
+    assert.equal(beforePrimary.primary_seen_at, null);
     const owners = (
       await Promise.all(Array.from({ length: 5 }, () => claim()))
     ).filter(Boolean);
     assert.equal(owners.length, 1);
     const [first] = owners;
+    const [afterPrimary] =
+      await sql`select primary_seen_at from hypeup_discovery_roster_wake`;
+    assert.ok(afterPrimary.primary_seen_at);
     assert.equal(first.kind, "following");
     assert.equal(first.username, "hseoww");
     assert.equal(first.attempts, 1);
