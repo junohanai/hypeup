@@ -246,17 +246,18 @@ async function assertPublicPage(page: Page, url: string, deadline: number) {
 }
 
 async function openTargetProfile(
-  page: Page,
+  context: BrowserContext,
   url: string,
   deadline: number,
   onProgress?: DiscoveryProgressListener,
 ) {
+  let page = await context.newPage();
   for (let attempt = 0; ; attempt++) {
     try {
       await openPublicPage(page, url, deadline, true);
       const profile = await readProfile(page);
       assertPublicLocation(page, url);
-      return profile;
+      return { page, profile };
     } catch (error) {
       if (!transientProfileFailure(error) || page.isClosed()) throw error;
       // A document may have appeared during a failed navigation. Check it
@@ -276,6 +277,13 @@ async function openTargetProfile(
         }
       }
       if (attempt > 0 || Date.now() + 900 >= deadline)
+        throw new InstagramPageUnavailable("unavailable");
+      // A failed Chromium navigation can still commit its internal error
+      // document after goto rejects. It must not interrupt the retry.
+      const failedPage = page;
+      page = await context.newPage();
+      await failedPage.close().catch(() => undefined);
+      if (Date.now() + 900 >= deadline)
         throw new InstagramPageUnavailable("unavailable");
       onProgress?.({ stage: "profile", retrying: true });
     }
@@ -880,9 +888,8 @@ export async function readPublicInstagramPages(
   const stopOnRestriction = options?.stopOnRestriction ?? false;
   const onProgress = options?.onProgress;
   onProgress?.({ stage: "profile" });
-  const profilePage = await context.newPage();
-  const initial = await openTargetProfile(
-    profilePage,
+  const { page: profilePage, profile: initial } = await openTargetProfile(
+    context,
     base,
     deadline,
     onProgress,
