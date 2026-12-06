@@ -75,6 +75,19 @@ const responseSchema = z.union([
       "offline",
     ]),
     retryAfterMs: z.number().int().positive().max(604_800_000).optional(),
+    diagnostic: z
+      .object({
+        step: z.enum([
+          "launch",
+          "verify",
+          "connecting",
+          "profile",
+          "collecting",
+          "summarizing",
+        ]),
+        category: z.enum(["timeout", "closed", "unexpected"]),
+      })
+      .optional(),
   }),
 ]);
 type WorkerResponse = z.infer<typeof responseSchema>;
@@ -131,6 +144,7 @@ export async function runSignedInDiscovery(
   const totalBudgetMs = streaming ? 81_000 : 37_000;
   const commandBudgetMs = streaming ? 72_000 : 34_000;
   let acquired = false;
+  let step = "lease";
   let response: WorkerResponse = { state: "offline" };
   try {
     if (
@@ -140,6 +154,7 @@ export async function runSignedInDiscovery(
       return null;
     acquired = true;
     const signal = AbortSignal.timeout(totalBudgetMs);
+    step = "connect";
     const { Sandbox } = await import("@vercel/sandbox");
     const worker = await Sandbox.get({
       name: config.name,
@@ -148,7 +163,9 @@ export async function runSignedInDiscovery(
     });
     // Refuse to run while the temporary manual login viewer is published.
     if (!worker.persistent || worker.routes.length > 0) return response;
+    step = "upload";
     await worker.writeFiles(files, { signal });
+    step = "execute";
     const command = await worker.runCommand({
       cmd: "xvfb-run",
       args: [
@@ -172,15 +189,26 @@ export async function runSignedInDiscovery(
       ),
       signal,
     });
-    if (command.exitCode !== 0) return response;
+    if (command.exitCode !== 0) {
+      console.warn(
+        "Explorer worker command did not complete",
+        command.exitCode,
+      );
+      return response;
+    }
+    step = "decode";
     const outcome = responseSchema.parse(
-      parseDiscoveryWorkerResult(await command.stdout()),
+      parseDiscoveryWorkerResult(await command.stdout({ signal })),
     );
     if ("result" in outcome && outcome.result.username !== username)
       return response;
     response = outcome;
+    if ("diagnostic" in outcome && outcome.diagnostic) {
+      console.warn("Explorer worker browser error", outcome.diagnostic);
+    }
   } catch {
     // Do not log raw SDK/Chromium errors, URLs, cookies, or account names.
+    console.warn("Explorer worker step failed", step);
   } finally {
     if (acquired) {
       await finishDiscoveryWorker(config.name, leaseId, {

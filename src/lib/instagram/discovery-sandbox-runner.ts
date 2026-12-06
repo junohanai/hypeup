@@ -17,12 +17,19 @@ const viewer = normalizeInstagramHandle(account ?? "");
 const username = normalizeInstagramHandle(target ?? "");
 const streaming = operation === "lookup" && mode === "stream";
 let lastStage: DiscoveryProgress["stage"] | undefined;
+let lastRetrying: boolean | undefined;
 let lastProgressAt = 0;
 
 function publishProgress(progress: DiscoveryProgress) {
   const now = Date.now();
-  if (lastStage === progress.stage && now - lastProgressAt < 350) return;
+  if (
+    lastStage === progress.stage &&
+    lastRetrying === progress.retrying &&
+    now - lastProgressAt < 350
+  )
+    return;
   lastStage = progress.stage;
+  lastRetrying = progress.retrying;
   lastProgressAt = now;
   process.stdout.write(`${JSON.stringify({ type: "progress", progress })}\n`);
 }
@@ -35,6 +42,7 @@ async function run() {
   }
 
   let context: BrowserContext | undefined;
+  let step = "launch";
   try {
     if (streaming) publishProgress({ stage: "connecting" });
     context = await chromium.launchPersistentContext(
@@ -55,13 +63,21 @@ async function run() {
     // A resumed profile may have open tabs from the manual sign-in. Only
     // the worker's own public profile and the requested public target are read.
     await configureDiscoveryNetwork(context);
+    step = "verify";
     const accountState = await verifyDiscoveryAccount(context, viewer);
     if (accountState !== "ready" || operation === "probe")
       return { state: accountState };
+    step = "profile";
     const result = await readPublicInstagramPages(context, username!, {
       stopOnRestriction: true,
       ...(streaming
-        ? { onProgress: publishProgress, scanBudgetMs: 50_000 }
+        ? {
+            onProgress(progress: DiscoveryProgress) {
+              step = progress.stage;
+              publishProgress(progress);
+            },
+            scanBudgetMs: 50_000,
+          }
         : {}),
     });
     return { state: "ready", outcome: "found", result };
@@ -74,7 +90,13 @@ async function run() {
         return { state: "ready", outcome: error.status };
       return { state: "account_not_eligible" };
     }
-    return { state: "offline" };
+    const category =
+      error instanceof Error && error.name === "TimeoutError"
+        ? "timeout"
+        : error instanceof Error && error.name === "TargetClosedError"
+          ? "closed"
+          : "unexpected";
+    return { state: "offline", diagnostic: { step, category } };
   } finally {
     await context?.close().catch(() => undefined);
   }

@@ -1,4 +1,9 @@
-import type { BrowserContext, Locator, Page } from "playwright-core";
+import {
+  errors,
+  type BrowserContext,
+  type Locator,
+  type Page,
+} from "playwright-core";
 import {
   instagramImageUrl,
   instagramProfileUrl,
@@ -55,45 +60,99 @@ function timeLeft(deadline: number, maximum: number): number {
   return Math.max(1, Math.min(maximum, deadline - Date.now()));
 }
 
+class TransientProfileResponse extends Error {}
+
+function retryAfterMs(value: string | undefined) {
+  const milliseconds =
+    value && /^\d+$/.test(value)
+      ? Number(value) * 1_000
+      : value
+        ? Date.parse(value) - Date.now()
+        : undefined;
+  return typeof milliseconds === "number" &&
+    Number.isFinite(milliseconds) &&
+    milliseconds > 0
+    ? Math.min(milliseconds, 604_800_000)
+    : undefined;
+}
+
+function transientProfileFailure(error: unknown) {
+  return (
+    error instanceof TransientProfileResponse ||
+    error instanceof errors.TimeoutError ||
+    (error instanceof Error &&
+      /\bnet::ERR_(?:TIMED_OUT|CONNECTION_TIMED_OUT|CONNECTION_RESET|CONNECTION_CLOSED|NETWORK_CHANGED)\b|^.*Execution context was destroyed, most likely because of a navigation/.test(
+        error.message,
+      ))
+  );
+}
+
 async function openPublicPage(
   page: Page,
   url: string,
   deadline: number,
+  targetProfile = false,
 ): Promise<void> {
   const response = await page.goto(url, {
-    waitUntil: "domcontentloaded",
+    waitUntil: "commit",
     timeout: timeLeft(deadline, 8_000),
   });
-  if (response && [401, 403, 429].includes(response.status())) {
-    const retry = response.headers()["retry-after"];
-    const milliseconds =
-      retry && /^\d+$/.test(retry)
-        ? Number(retry) * 1_000
-        : retry
-          ? Date.parse(retry) - Date.now()
-          : undefined;
+  const status = response?.status();
+  const headers = response?.headers();
+  if (
+    (status !== undefined && [401, 403, 429].includes(status)) ||
+    headers?.["cf-mitigated"] === "challenge"
+  ) {
     throw new InstagramPageUnavailable(
       "restricted",
-      typeof milliseconds === "number" &&
-        Number.isFinite(milliseconds) &&
-        milliseconds > 0
-        ? Math.min(milliseconds, 604_800_000)
-        : undefined,
+      retryAfterMs(headers?.["retry-after"]),
     );
   }
-  if (!response?.ok()) throw new InstagramPageUnavailable("unavailable");
-  await page
-    .locator(
-      'header, main a[href*="/p/"], main a[href*="/reel/"], form input[name="password"]',
-    )
-    .first()
-    .waitFor({ state: "attached", timeout: timeLeft(deadline, 2_500) })
-    .catch(() => undefined);
+  const retryableStatus =
+    targetProfile &&
+    status !== undefined &&
+    status >= 500 &&
+    status < 600 &&
+    !retryAfterMs(headers?.["retry-after"]);
+  assertPublicLocation(page, url);
+  if (!response?.ok() && !retryableStatus)
+    throw new InstagramPageUnavailable("unavailable");
 
-  await assertPublicPage(page, url, deadline);
+  await page.locator("body").waitFor({
+    state: "attached",
+    timeout: timeLeft(deadline, 3_500),
+  });
+  if (retryableStatus) {
+    const text = await assertPublicPage(page, url, deadline);
+    // Some denial pages are delivered as a 5xx. Do not retry those or
+    // a response whose operator requested a Retry-After above.
+    if (
+      /access denied|too many requests|verify (that )?you are human|just a moment/i.test(
+        text,
+      )
+    )
+      throw new InstagramPageUnavailable("restricted");
+    throw new TransientProfileResponse();
+  }
+
+  let markerTimeout: Error | undefined;
+  try {
+    await page
+      .locator(
+        'header, main a[href*="/p/"], main a[href*="/reel/"], [role="dialog"], form input[name="password"]',
+      )
+      .first()
+      .waitFor({ state: "attached", timeout: timeLeft(deadline, 2_500) });
+  } catch (error) {
+    if (!(error instanceof errors.TimeoutError)) throw error;
+    markerTimeout = error;
+  }
+
+  const text = await assertPublicPage(page, url, deadline);
+  if (targetProfile && markerTimeout && !text.trim()) throw markerTimeout;
 }
 
-async function assertPublicPage(page: Page, url: string, deadline: number) {
+function assertPublicLocation(page: Page, url: string) {
   const landed = new URL(page.url());
   if (
     landed.origin !== instagram ||
@@ -105,6 +164,10 @@ async function assertPublicPage(page: Page, url: string, deadline: number) {
   if (landed.pathname.replace(/\/$/, "") !== requestedPath) {
     throw new InstagramPageUnavailable("unavailable");
   }
+}
+
+async function assertPublicPage(page: Page, url: string, deadline: number) {
+  assertPublicLocation(page, url);
   const state = await page.locator("body").evaluate(
     (body) => ({
       text: (body as HTMLElement).innerText.slice(0, 18_000),
@@ -115,8 +178,9 @@ async function assertPublicPage(page: Page, url: string, deadline: number) {
         .join("\n"),
     }),
     undefined,
-    { timeout: timeLeft(deadline, 500) },
+    { timeout: timeLeft(deadline, 1_200) },
   );
+  assertPublicLocation(page, url);
   if (
     /this account is private|이 계정은 비공개|비공개 계정/i.test(state.text)
   ) {
@@ -134,6 +198,43 @@ async function assertPublicPage(page: Page, url: string, deadline: number) {
     throw new InstagramPageUnavailable("restricted");
   }
   return state.text;
+}
+
+async function openTargetProfile(
+  page: Page,
+  url: string,
+  deadline: number,
+  onProgress?: DiscoveryProgressListener,
+) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await openPublicPage(page, url, deadline, true);
+      const profile = await readProfile(page);
+      assertPublicLocation(page, url);
+      return profile;
+    } catch (error) {
+      if (!transientProfileFailure(error) || page.isClosed()) throw error;
+      // A document may have appeared during a failed navigation. Check it
+      // for an access wall before retrying an otherwise transient error.
+      const current = page.url();
+      if (current !== "about:blank" && !current.startsWith("chrome-error://")) {
+        assertPublicLocation(page, url);
+        try {
+          await assertPublicPage(
+            page,
+            url,
+            Math.min(deadline, Date.now() + 550),
+          );
+        } catch (guardError) {
+          if (!transientProfileFailure(guardError) || page.isClosed())
+            throw guardError;
+        }
+      }
+      if (attempt > 0 || Date.now() + 900 >= deadline)
+        throw new InstagramPageUnavailable("unavailable");
+      onProgress?.({ stage: "profile", retrying: true });
+    }
+  }
 }
 
 async function readProfile(page: Page) {
@@ -735,8 +836,12 @@ export async function readPublicInstagramPages(
   const onProgress = options?.onProgress;
   onProgress?.({ stage: "profile" });
   const profilePage = await context.newPage();
-  await openPublicPage(profilePage, base, deadline);
-  const initial = await readProfile(profilePage);
+  const initial = await openTargetProfile(
+    profilePage,
+    base,
+    deadline,
+    onProgress,
+  );
   const found = new Set<string>();
   const measured = new Set<string>();
   onProgress?.({
