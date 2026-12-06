@@ -15,6 +15,7 @@ import {
   acquireDiscoveryWorker,
   finishDiscoveryWorker,
   getDiscoveryWorkerSnapshot,
+  releaseDiscoveryWorker,
 } from "./discovery-worker-state.server";
 import type { DiscoveryAdminStatus } from "./discovery-admin-types";
 import {
@@ -141,6 +142,37 @@ const responseSchema = z.union([
   }),
 ]);
 type WorkerResponse = z.infer<typeof responseSchema>;
+const previewResponseSchema = z.object({
+  outcome: z.literal("browser_preview"),
+  state: z.enum([
+    "ready",
+    "needs_login",
+    "restricted",
+    "account_not_eligible",
+    "offline",
+  ]),
+  image: z
+    .string()
+    .max(350_000)
+    .regex(/^[a-z0-9+/]+={0,2}$/i)
+    .refine((image) => {
+      if (image.length % 4) return false;
+      const bytes = Buffer.from(image, "base64");
+      return (
+        bytes.length > 4 &&
+        bytes.readUInt16BE(0) === 0xffd8 &&
+        bytes.readUInt16BE(bytes.length - 2) === 0xffd9
+      );
+    })
+    .nullable(),
+});
+type PreviewResponse = z.infer<typeof previewResponseSchema>;
+type BrowserResult<T> = Promise<T | { state: "busy" } | null>;
+const unavailablePreview: PreviewResponse = {
+  outcome: "browser_preview",
+  state: "offline",
+  image: null,
+};
 
 export function getSignedInDiscoveryConfig() {
   const name = env("IG_DISCOVERY_SANDBOX_NAME");
@@ -231,14 +263,45 @@ export function runBatchDiscoveryBrowser(
   );
 }
 
-async function runDiscoveryBrowser(
+export function runBatchDiscoveryBrowserPreview() {
+  return runDiscoveryBrowser(
+    getBatchDiscoveryConfig(),
+    "inspect",
+    undefined,
+    undefined,
+    true,
+  );
+}
+
+function runDiscoveryBrowser(
   config: DiscoveryBrowserConfig | null,
   job: BatchDiscoveryJob,
   username?: string,
   onProgress?: DiscoveryProgressListener,
+  batch?: boolean,
+): BrowserResult<WorkerResponse>;
+function runDiscoveryBrowser(
+  config: DiscoveryBrowserConfig | null,
+  job: "inspect",
+  username: undefined,
+  onProgress: undefined,
+  batch: true,
+): BrowserResult<PreviewResponse>;
+
+async function runDiscoveryBrowser(
+  config: DiscoveryBrowserConfig | null,
+  job: BatchDiscoveryJob | "inspect",
+  username?: string,
+  onProgress?: DiscoveryProgressListener,
   batch = false,
-) {
-  if (!config || (job !== "probe" && (!username || username === config.viewer)))
+): BrowserResult<WorkerResponse | PreviewResponse> {
+  const inspect = job === "inspect";
+  if (
+    !config ||
+    (inspect && !batch) ||
+    ((job === "lookup" || job === "following") &&
+      (!username || username === config.viewer))
+  )
     return null;
   const leaseId = randomUUID();
   const started = Date.now();
@@ -258,7 +321,9 @@ async function runDiscoveryBrowser(
       : 34_000;
   let acquired = false;
   let step = "lease";
-  let response: WorkerResponse = { state: "offline" };
+  let response: WorkerResponse | PreviewResponse = inspect
+    ? unavailablePreview
+    : { state: "offline" };
   try {
     const lease = await acquireDiscoveryWorker(
       config.name,
@@ -268,6 +333,10 @@ async function runDiscoveryBrowser(
     );
     if (lease === "busy") return { state: "busy" } as const;
     if (lease === "blocked") {
+      if (inspect) {
+        const { state } = await getDiscoveryWorkerSnapshot(config.name);
+        return state === "restricted" ? { ...unavailablePreview, state } : null;
+      }
       if (batch || job === "lookup") {
         const { state } = await getDiscoveryWorkerSnapshot(config.name);
         if (state === "restricted") return { state } as const;
@@ -304,7 +373,11 @@ async function runDiscoveryBrowser(
         job,
         config.viewer,
         username ?? "",
-        ...(gatedBatchLookup ? ["batch"] : streaming ? ["stream"] : []),
+        ...(gatedBatchLookup || inspect
+          ? ["batch"]
+          : streaming
+            ? ["stream"]
+            : []),
       ],
       cwd: base,
       stdout:
@@ -326,9 +399,9 @@ async function runDiscoveryBrowser(
       return response;
     }
     step = "decode";
-    const outcome = responseSchema.parse(
-      parseDiscoveryWorkerResult(await command.stdout({ signal })),
-    );
+    const data = parseDiscoveryWorkerResult(await command.stdout({ signal }));
+    if (inspect) return previewResponseSchema.parse(data);
+    const outcome = responseSchema.parse(data);
     if (
       ("result" in outcome &&
         (job !== "lookup" || outcome.result.username !== username)) ||
@@ -347,7 +420,9 @@ async function runDiscoveryBrowser(
     // Do not log raw SDK/Chromium errors, URLs, cookies, or account names.
     console.warn("Explorer worker step failed", step);
   } finally {
-    if (acquired) {
+    if (acquired && inspect) {
+      await releaseDiscoveryWorker(config.name, leaseId).catch(() => undefined);
+    } else if (acquired) {
       await finishDiscoveryWorker(config.name, leaseId, {
         state: response.state,
         durationMs: Date.now() - started,

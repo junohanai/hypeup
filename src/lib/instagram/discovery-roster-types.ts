@@ -61,6 +61,12 @@ export type DiscoveryRosterAdminStatus = {
   run: RosterRun | null;
 };
 
+export type DiscoveryRosterBrowserPreview = {
+  state:
+    "ready" | "needs_login" | "restricted" | "account_not_eligible" | "offline";
+  image: string | null;
+};
+
 export const ROSTER_SORT_KEYS = [
   "updatedAt",
   "username",

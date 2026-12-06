@@ -5,6 +5,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowDown,
   ArrowLeft,
@@ -13,15 +14,18 @@ import {
   ArrowUpDown,
   ListChecks,
   LoaderCircle,
+  Monitor,
   Pause,
   Play,
   RefreshCw,
   Search,
+  X,
 } from "lucide-react";
 import {
   checkDiscoveryRosterAdminBrowser,
   controlDiscoveryRoster,
   getDiscoveryRosterAdminStatus,
+  inspectDiscoveryRosterAdminBrowser,
   listDiscoveryRosterAdminResults,
 } from "@/lib/instagram/discovery-roster-admin-api";
 import {
@@ -139,6 +143,11 @@ export function DiscoveryRosterAdmin() {
         : "start";
   const canProbe =
     workerConfigured && status?.worker.state !== "searching" && !run?.current;
+  const previewBlocked =
+    status?.worker.state === "searching" ||
+    run?.state === "running" ||
+    Boolean(run?.current);
+  const canInspect = workerConfigured && !previewBlocked && pending === null;
   const canControl =
     runAction === "pause"
       ? !!run && run.state === "running"
@@ -187,6 +196,16 @@ export function DiscoveryRosterAdmin() {
     }
   }
 
+  const acceptInspectionStatus = useCallback(
+    (next: DiscoveryRosterAdminStatus) => {
+      statusRead.current?.abort();
+      statusRead.current = null;
+      setStatus(next);
+      setStatusError(false);
+    },
+    [],
+  );
+
   const ControlIcon = runAction === "pause" ? Pause : Play;
   const resultVersion = status
     ? `${run?.id ?? "idle"}:${run?.updatedAt ?? ""}`
@@ -222,21 +241,37 @@ export function DiscoveryRosterAdmin() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            className="lens-button lens-button-secondary"
-            disabled={!canProbe || pending !== null}
-            aria-busy={pending === "probe"}
-            onClick={() => void act("probe")}
-          >
-            {pending === "probe" ? (
-              <LoadingIcon />
-            ) : (
-              <RefreshCw className="size-4" aria-hidden />
-            )}
-            {pending === "probe" ? "연결 확인 중" : "수집 브라우저 확인"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="lens-button lens-button-secondary"
+              disabled={!canProbe || pending !== null}
+              aria-busy={pending === "probe"}
+              onClick={() => void act("probe")}
+            >
+              {pending === "probe" ? (
+                <LoadingIcon />
+              ) : (
+                <RefreshCw className="size-4" aria-hidden />
+              )}
+              {pending === "probe" ? "연결 확인 중" : "수집 브라우저 확인"}
+            </button>
+            <RosterBrowserPreview
+              allowed={canInspect}
+              blocked={previewBlocked}
+              onStatus={acceptInspectionStatus}
+            />
+          </div>
         </header>
+        {previewBlocked ? (
+          <p
+            id="roster-browser-preview-hint"
+            className="mt-3 text-sm break-keep text-muted"
+          >
+            수집을 일시 중지하고 진행 중인 작업이 끝나면 브라우저 화면을 열 수
+            있어요.
+          </p>
+        ) : null}
 
         {!status ? (
           <div
@@ -374,6 +409,220 @@ export function DiscoveryRosterAdmin() {
       </div>
       <RosterResults version={resultVersion} />
     </section>
+  );
+}
+
+type BrowserPreview = Awaited<
+  ReturnType<typeof inspectDiscoveryRosterAdminBrowser>
+>["preview"];
+const previewDetails: Record<BrowserPreview["state"], string> = {
+  ready: "수집 브라우저가 준비되어 있어요.",
+  needs_login: "운영 브라우저에서 Instagram 로그인을 확인해 주세요.",
+  restricted: "Instagram이 수집 브라우저의 접근을 제한하고 있어요.",
+  account_not_eligible: "수집 브라우저에 연결한 조회 계정을 확인해 주세요.",
+  offline: "수집 브라우저의 접속 상태를 확인하지 못했어요.",
+};
+const previewTimes = new Intl.DateTimeFormat("ko-KR", {
+  dateStyle: "short",
+  timeStyle: "medium",
+});
+
+function RosterBrowserPreview({
+  allowed,
+  blocked,
+  onStatus,
+}: {
+  allowed: boolean;
+  blocked: boolean;
+  onStatus: (status: DiscoveryRosterAdminStatus) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [lastCapture, setLastCapture] = useState<{
+    preview: BrowserPreview;
+    checkedAt: string;
+  } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const request = useRef<AbortController | null>(null);
+
+  useEffect(
+    () => () => {
+      request.current?.abort();
+      request.current = null;
+    },
+    [],
+  );
+
+  async function capture() {
+    if (!allowed || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const response = await inspectDiscoveryRosterAdminBrowser({
+        signal: controller.signal,
+      });
+      if (request.current !== controller || controller.signal.aborted) return;
+      onStatus(response.status);
+      setLastCapture({
+        preview: response.preview,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch {
+      if (request.current === controller && !controller.signal.aborted) {
+        setFailed(true);
+      }
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setLoading(false);
+      }
+    }
+  }
+
+  function changeOpen(next: boolean) {
+    if (next) {
+      if (!allowed || open) return;
+      setOpen(true);
+      void capture();
+      return;
+    }
+    request.current?.abort();
+    request.current = null;
+    setLastCapture(null);
+    setLoading(false);
+    setFailed(false);
+    setOpen(false);
+  }
+
+  const preview = lastCapture?.preview;
+  return (
+    <Dialog.Root open={open} onOpenChange={changeOpen}>
+      <Dialog.Trigger asChild>
+        <button
+          type="button"
+          className="lens-button lens-button-secondary"
+          disabled={!allowed}
+          aria-describedby={blocked ? "roster-browser-preview-hint" : undefined}
+        >
+          <Monitor className="size-4" aria-hidden /> 수집 브라우저 열기
+        </button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="lens-overlay z-[60]" />
+        <Dialog.Content className="lens-sheet fixed inset-x-0 bottom-0 z-[61] mx-auto flex max-h-[calc(100dvh-1rem)] w-full max-w-4xl flex-col overflow-hidden rounded-b-none outline-none sm:inset-0 sm:m-auto sm:h-fit sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100%-2rem)] sm:rounded-xl">
+          <header className="flex shrink-0 items-start justify-between gap-3 border-b border-border p-4 sm:px-6">
+            <div className="min-w-0">
+              <Dialog.Title className="text-lg leading-tight font-semibold">
+                브라우저 화면 · 읽기 전용
+              </Dialog.Title>
+              <Dialog.Description className="mt-1 text-sm break-keep text-muted">
+                확인 시점의 화면이에요. 이 창에서는 브라우저를 조작할 수 없어요.
+              </Dialog.Description>
+            </div>
+            <Dialog.Close
+              className="lens-icon-button shrink-0"
+              aria-label="브라우저 화면 닫기"
+            >
+              <X className="size-5" aria-hidden />
+            </Dialog.Close>
+          </header>
+
+          <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain p-4 sm:px-6">
+            {lastCapture && preview ? (
+              <div className="rounded-md bg-surface-2 p-3" aria-live="polite">
+                <p className="flex items-center gap-2 text-sm font-semibold">
+                  <span
+                    className={cn(
+                      "size-2 shrink-0 rounded-full bg-current",
+                      preview.state === "ready" ? "text-ok" : "text-danger",
+                    )}
+                    aria-hidden
+                  />
+                  {workerLabels[preview.state]}
+                </p>
+                <p className="mt-1 text-sm break-keep text-muted">
+                  {previewDetails[preview.state]}
+                </p>
+                <p className="mt-1 text-sm text-muted tabular-nums">
+                  확인 시각{" "}
+                  <time dateTime={lastCapture.checkedAt}>
+                    {previewTimes.format(new Date(lastCapture.checkedAt))}
+                  </time>
+                </p>
+              </div>
+            ) : null}
+            {failed ? (
+              <p
+                className="rounded-md bg-surface-2 p-3 text-sm break-keep text-muted"
+                role="status"
+              >
+                화면을 가져오지 못했어요.{" "}
+                {lastCapture
+                  ? "마지막으로 확인한 결과를 표시하고 있어요."
+                  : "잠시 후 다시 시도해 주세요."}
+              </p>
+            ) : null}
+            {preview?.image ? (
+              <div className="overflow-hidden rounded-md border border-border bg-surface-2">
+                <img
+                  alt="수집 브라우저의 읽기 전용 화면"
+                  className="mx-auto block max-h-[58dvh] w-full object-contain select-none"
+                  decoding="async"
+                  draggable={false}
+                  src={`data:image/jpeg;base64,${preview.image}`}
+                  onError={() => {
+                    setLastCapture((prior) =>
+                      prior === lastCapture && prior
+                        ? {
+                            ...prior,
+                            preview: { ...prior.preview, image: null },
+                          }
+                        : prior,
+                    );
+                  }}
+                />
+              </div>
+            ) : loading && !lastCapture ? (
+              <p
+                className="flex min-h-32 items-center justify-center gap-2 rounded-md bg-surface-2 px-3 text-sm text-muted"
+                role="status"
+              >
+                <LoadingIcon /> 화면을 가져오는 중이에요.
+              </p>
+            ) : lastCapture ? (
+              <p className="flex min-h-24 items-center justify-center rounded-md border border-border px-3 text-sm break-keep text-muted">
+                표시할 수 있는 화면이 없어요.
+              </p>
+            ) : null}
+            {blocked ? (
+              <p className="text-sm break-keep text-muted">
+                수집을 일시 중지하고 진행 중인 작업이 끝난 뒤 다시 확인할 수
+                있어요.
+              </p>
+            ) : null}
+          </div>
+          <footer className="flex shrink-0 justify-end gap-2 border-t border-border px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+            <button
+              type="button"
+              className="lens-button lens-button-secondary"
+              disabled={!allowed && !loading}
+              aria-disabled={loading || undefined}
+              aria-busy={loading}
+              onClick={() => void capture()}
+            >
+              {loading ? (
+                <LoadingIcon />
+              ) : (
+                <RefreshCw className="size-4" aria-hidden />
+              )}
+              {loading ? "화면 확인 중" : "화면 새로고침"}
+            </button>
+          </footer>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 

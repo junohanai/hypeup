@@ -49,24 +49,29 @@ export async function getDiscoveryWorkerSnapshot(
 export async function acquireDiscoveryWorker(
   workerKey: string,
   leaseId: string,
-  job: "lookup" | "probe" | "following",
+  job: "lookup" | "probe" | "following" | "inspect",
   streaming = false,
 ): Promise<"acquired" | "busy" | "blocked"> {
   const sql = await getSql();
-  const probe = job === "probe";
+  const inspect = job === "inspect";
+  const probe = job === "probe" || inspect;
   const leaseSeconds =
     job === "following" || (job === "lookup" && streaming) ? 110 : 65;
   const [acquired] = await sql.query<{ worker_key: string }>(
     `insert into hypeup_discovery_worker as worker (worker_key, lease_id, lease_expires_at)
      select $1, $2, clock_timestamp() + $4::int * interval '1 second'
-     where $3::boolean or exists (select 1 from hypeup_discovery_worker where worker_key = $1)
+     where ($3::boolean or exists (select 1 from hypeup_discovery_worker where worker_key = $1))
+       and (not $5::boolean or not exists (
+         select 1 from hypeup_discovery_roster_run
+         where state = 'running' or lease_expires_at > now()
+       ))
      on conflict (worker_key) do update
        set lease_id = excluded.lease_id, lease_expires_at = excluded.lease_expires_at
      where (worker.lease_expires_at is null or worker.lease_expires_at <= now())
        and (case when $3 then worker.state <> 'restricted' or worker.next_start_at <= now()
             else worker.state = 'ready' and worker.next_start_at <= now() end)
      returning worker_key`,
-    [workerKey, leaseId, probe, leaseSeconds],
+    [workerKey, leaseId, probe, leaseSeconds, inspect],
   );
   if (acquired) return "acquired";
 
@@ -76,6 +81,19 @@ export async function acquireDiscoveryWorker(
     from hypeup_discovery_worker where worker_key = ${workerKey}
   `;
   return row?.busy ? "busy" : "blocked";
+}
+
+// An operator watching the screen doesn't change browser health, cooldown, or
+// the last successful collection. Only the lease owned by this view is cleared.
+export async function releaseDiscoveryWorker(
+  workerKey: string,
+  leaseId: string,
+) {
+  const sql = await getSql();
+  await sql`
+    update hypeup_discovery_worker set lease_id = null, lease_expires_at = null
+    where worker_key = ${workerKey} and lease_id = ${leaseId}
+  `;
 }
 
 export async function finishDiscoveryWorker(

@@ -517,15 +517,20 @@ async function verifyFollowerMinimum(
   throw new InstagramFollowerGate({ outcome: "followers_unverified" });
 }
 
+type DiscoveryAccountHealth =
+  "ready" | "needs_login" | "restricted" | "account_not_eligible" | "offline";
+
 export async function verifyDiscoveryAccount(
   context: BrowserContext,
   viewer: string,
+  onFinalPage?: (page: Page, state: DiscoveryAccountHealth) => Promise<void>,
 ) {
   const cookies = await context.cookies(instagram);
   if (!cookies.some(({ name, value }) => name === "sessionid" && value))
     return "needs_login" as const;
   const page = await context.newPage();
   const deadline = Date.now() + 8_000;
+  let state: DiscoveryAccountHealth = "offline";
   try {
     await openPublicPage(page, instagramProfileUrl(viewer), deadline);
     // An owner-only control proves that this is the signed-in profile.
@@ -544,19 +549,101 @@ export async function verifyDiscoveryAccount(
     const counts = await readProfile(page);
     for (const control of await ownership.all()) {
       if (await control.isVisible()) {
-        return counts.following === 0
-          ? ("ready" as const)
-          : ("account_not_eligible" as const);
+        state = counts.following === 0 ? "ready" : "account_not_eligible";
+        return state;
       }
     }
-    return "account_not_eligible" as const;
+    state = "account_not_eligible";
+    return state;
   } catch (error) {
-    if (/^https:\/\/www\.instagram\.com\/accounts\/login\b/.test(page.url()))
-      return "needs_login" as const;
+    if (/^https:\/\/www\.instagram\.com\/accounts\/login\b/.test(page.url())) {
+      state = "needs_login";
+      return state;
+    }
+    if (error instanceof InstagramPageUnavailable) {
+      state =
+        error.status === "restricted" ? "restricted" : "account_not_eligible";
+    }
     throw error;
   } finally {
+    if (onFinalPage && state !== "offline") {
+      await Promise.resolve()
+        .then(() => onFinalPage(page, state))
+        .catch(() => undefined);
+    }
     await page.close().catch(() => undefined);
   }
+}
+
+const MAX_PREVIEW_JPEG_BYTES = 262_500; // 350,000 base64 characters.
+
+async function captureDiscoveryBrowserPreview(
+  page: Page,
+  viewer: string,
+): Promise<string | null> {
+  const url = page.url();
+  const location = new URL(url);
+  const path = location.pathname.replace(/\/$/, "");
+  if (
+    location.origin !== instagram ||
+    (path !== `/${viewer}` &&
+      !/^\/(?:accounts\/(?:login|onetap|suspended|disabled)|challenge|checkpoint)(?:\/|$)/i.test(
+        path,
+      )) ||
+    [
+      ...location.searchParams.keys(),
+      ...new URLSearchParams(location.hash.slice(1)).keys(),
+    ].some((key) =>
+      /^(?:access_token|id_token|refresh_token|sessionid|code|token)$/i.test(
+        key,
+      ),
+    )
+  )
+    return null;
+  const viewport = page.viewportSize();
+  if (!viewport || viewport.width < viewport.height) return null;
+  const deadline = Date.now() + 4_000;
+  const mask = page.locator(
+    'input, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"], iframe, canvas, [aria-label*="QR code" i], img[alt*="QR code" i], img[src*="qrcode" i]',
+  );
+  for (const quality of [58, 35, 18]) {
+    if (Date.now() >= deadline || page.url() !== url || page.isClosed()) break;
+    const image = await page.screenshot({
+      type: "jpeg",
+      quality,
+      fullPage: false,
+      scale: "css",
+      animations: "disabled",
+      caret: "hide",
+      mask: [mask],
+      maskColor: "#171717",
+      timeout: timeLeft(deadline, 2_000),
+    });
+    if (page.url() !== url) break;
+    if (image.length <= MAX_PREVIEW_JPEG_BYTES) return image.toString("base64");
+  }
+  return null;
+}
+
+export async function inspectDiscoveryAccount(
+  context: BrowserContext,
+  viewer: string,
+) {
+  let image: string | null = null;
+  let state: DiscoveryAccountHealth;
+  try {
+    state = await verifyDiscoveryAccount(context, viewer, async (page) => {
+      image = await captureDiscoveryBrowserPreview(page, viewer);
+    });
+  } catch (error) {
+    state =
+      error instanceof InstagramPageUnavailable
+        ? error.status === "restricted"
+          ? "restricted"
+          : "account_not_eligible"
+        : "offline";
+  }
+  return { state, outcome: "browser_preview" as const, image };
 }
 
 async function readVisibleMetrics(

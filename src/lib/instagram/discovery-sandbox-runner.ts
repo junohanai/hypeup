@@ -7,12 +7,17 @@ import {
 } from "./discovery.ts";
 import {
   configureDiscoveryNetwork,
+  inspectDiscoveryAccount,
   InstagramFollowerGate,
   InstagramPageUnavailable,
   readPublicInstagramPages,
   verifyDiscoveryAccount,
 } from "./discovery-page.ts";
 import { readDiscoveryFollowing } from "./discovery-following.ts";
+import {
+  DISCOVERY_CHROME_PROFILE,
+  prepareDiscoveryChromeProfile,
+} from "./discovery-profile-lock.ts";
 import {
   DISCOVERY_ROSTER_FOLLOWING_SCAN_MS,
   DISCOVERY_ROSTER_MIN_FOLLOWERS,
@@ -23,6 +28,12 @@ const viewer = normalizeInstagramHandle(account ?? "");
 const username = normalizeInstagramHandle(target ?? "");
 const streaming = operation === "lookup" && mode === "stream";
 const batchLookup = operation === "lookup" && mode === "batch";
+const inspecting = operation === "inspect";
+const unavailablePreview = {
+  state: "offline",
+  outcome: "browser_preview",
+  image: null,
+} as const;
 let lastStage: DiscoveryProgress["stage"] | undefined;
 let lastRetrying: boolean | undefined;
 let lastProgressAt = 0;
@@ -42,14 +53,21 @@ function publishProgress(progress: DiscoveryProgress) {
 }
 
 async function run() {
+  if (inspecting && (!viewer || mode !== "batch" || target?.trim()))
+    return unavailablePreview;
   if (
     !viewer ||
     (operation !== "probe" &&
       operation !== "lookup" &&
-      operation !== "following")
+      operation !== "following" &&
+      operation !== "inspect")
   )
     return { state: "offline" };
-  if (operation !== "probe" && (!username || username === viewer)) {
+  if (
+    operation !== "probe" &&
+    !inspecting &&
+    (!username || username === viewer)
+  ) {
     return { state: "ready", outcome: "unavailable" };
   }
 
@@ -57,25 +75,21 @@ async function run() {
   let step = "launch";
   try {
     if (streaming) publishProgress({ stage: "connecting" });
-    context = await chromium.launchPersistentContext(
-      "/vercel/sandbox/lens-chrome-profile",
-      {
-        headless: false,
-        timeout: 6_000,
-        acceptDownloads: false,
-        locale: "en-US",
-        serviceWorkers: "block",
-        args: [
-          "--disable-sync",
-          "--no-first-run",
-          "--no-default-browser-check",
-        ],
-      },
-    );
+    if (!(await prepareDiscoveryChromeProfile()))
+      throw new Error("Browser profile lock is not safely recoverable");
+    context = await chromium.launchPersistentContext(DISCOVERY_CHROME_PROFILE, {
+      headless: false,
+      timeout: 6_000,
+      acceptDownloads: false,
+      locale: "en-US",
+      serviceWorkers: "block",
+      args: ["--disable-sync", "--no-first-run", "--no-default-browser-check"],
+    });
     // A resumed profile may have open tabs from the manual sign-in. Only
     // the worker's own public profile and the requested public target are read.
     await configureDiscoveryNetwork(context);
     step = "verify";
+    if (inspecting) return await inspectDiscoveryAccount(context, viewer);
     const accountState = await verifyDiscoveryAccount(context, viewer);
     if (accountState !== "ready" || operation === "probe")
       return { state: accountState };
@@ -105,6 +119,7 @@ async function run() {
     });
     return { state: "ready", outcome: "found", result };
   } catch (error) {
+    if (inspecting) return unavailablePreview;
     if (batchLookup && error instanceof InstagramFollowerGate) {
       return { state: "ready", ...error.result };
     }

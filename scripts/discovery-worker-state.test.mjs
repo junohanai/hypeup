@@ -149,6 +149,7 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     const {
       runSignedInDiscovery,
       runBatchDiscoveryBrowser,
+      runBatchDiscoveryBrowserPreview,
       getBatchDiscoveryBrowserStatus,
     } = await server.ssrLoadModule(
       "/src/lib/instagram/discovery-sandbox.server.ts",
@@ -371,6 +372,34 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
       },
     ]);
     assert.equal((await snapshot()).state, "needs_login");
+
+    const beforePreview = await getBatchDiscoveryBrowserStatus();
+    assert.deepEqual(await runBatchDiscoveryBrowserPreview(), {
+      state: "restricted",
+      outcome: "browser_preview",
+      image: null,
+    });
+    assert.deepEqual(await getBatchDiscoveryBrowserStatus(), beforePreview);
+    await batchGapExpired();
+    const image = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]).toString(
+      "base64",
+    );
+    const captured = { state: "ready", outcome: "browser_preview", image };
+    let previewCommands = 0;
+    globalThis.__testDiscoveryWorkerCommand = async ({ args }, name) => {
+      previewCommands++;
+      assert.equal(name, batchKey);
+      assert.deepEqual(args.slice(3), ["inspect", "batch_viewer", "", "batch"]);
+      assert.equal((await getBatchDiscoveryBrowserStatus()).state, "searching");
+      return reply(captured);
+    };
+    await sql`insert into hypeup_discovery_roster_run (id, state) values ('preview-race', 'running')`;
+    await runBatchDiscoveryBrowserPreview();
+    assert.equal(previewCommands, 0);
+    await sql`update hypeup_discovery_roster_run set state = 'paused' where id = 'preview-race'`;
+    assert.deepEqual(await runBatchDiscoveryBrowserPreview(), captured);
+    assert.equal(previewCommands, 1);
+    assert.deepEqual(await getBatchDiscoveryBrowserStatus(), beforePreview);
 
     await db.transaction(async (tx) => {
       await tx.exec(

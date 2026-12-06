@@ -4,6 +4,7 @@ import ts from "typescript";
 export const discoveryWorkerSourceNames = [
   "discovery",
   "discovery-page",
+  "discovery-profile-lock",
   "discovery-roster-types",
   "discovery-following",
   "discovery-sandbox-runner",

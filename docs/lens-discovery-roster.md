@@ -10,6 +10,10 @@
 4. 운영 환경에 `IG_DISCOVERY_BATCH_SANDBOX_NAME=lens-ig-batch-worker`, `IG_DISCOVERY_BATCH_VIEWER_HANDLE`에 해당 계정 이름을 설정한다. 스케줄러에 별도의 `IG_DISCOVERY_BATCH_TICK_SECRET`를 설정한다. Lens의 기존 `CRON_SECRET`도 Vercel Cron 요청에 사용할 수 있다.
 5. `/admin`에서 **수집 브라우저 확인**으로 연결을 확인한다. 별도 스케줄러가 준비되면 **수집 시작**을 누른다.
 
+연결 오류가 나면 `/admin`에서 배치가 일시 중지되고 진행 중인 작업이 끝난 상태에서 **수집 브라우저 열기**를 선택한다. 배치에 저장된 브라우저가 실제로 연 화면을 읽기 전용으로 보여준다. 열기나 `화면 다시 보기`를 눌렀을 때만 화면을 확인하고, 로그인 입력란을 가리며, 이미지는 보관하지 않는다. 화면 확인만으로 수집을 재개하거나 브라우저의 연결 상태나 접근 제한을 풀지 않는다. 수집을 다시 시작하기 전에는 기존 **수집 브라우저 확인**으로 연결을 점검한다.
+
+스냅숏 복원 뒤 이전 Chrome 프로세스의 잠금이 남아 있으면 새 브라우저를 열기 전에 사용 중이 아닌 잠금 링크만 제거한다. 로그인 정보와 작업 결과는 보존한다. 실제 Instagram 제한이나 인증 화면은 그대로 표시하며 자동으로 조작하지 않는다.
+
 ## 백그라운드 스케줄러
 
 현재 운영 스케줄러는 `junohanai/hypeup`의 GitHub Actions `Lens roster scheduler`다. 기본 브랜치에서 5분 간격으로 실행하며, 저장소의 `LENS_DISCOVERY_BATCH_TICK_SECRET`과 Vercel의 `IG_DISCOVERY_BATCH_TICK_SECRET`에는 같은 값을 배치 전용 비밀로 등록한다. 매 호출은 새 배치를 시작하지 않고 진행 중인 대기열만 확인한다. [GitHub 예약 실행](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
