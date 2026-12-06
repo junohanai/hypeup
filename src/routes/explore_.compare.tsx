@@ -33,11 +33,11 @@ export const Route = createFileRoute("/explore_/compare")({
   },
   head: () => ({
     meta: [
-      { title: "인플루언서 비교 · Lens" },
+      { title: "인플루언서 AB 테스트 · Lens" },
       {
         name: "description",
         content:
-          "인스타그램 계정의 콘텐츠 반응과 성과 분포를 나란히 비교해 보세요.",
+          "인스타그램 계정 최대 4명의 좋아요·댓글·조회수를 비교해 보세요.",
       },
     ],
     links: [

@@ -43,7 +43,7 @@ export function ExplorerPerformance({ result }: { result: DiscoveryResult }) {
       <div className="explorer-performance-heading">
         <div>
           <h2 id={`${id}-heading`}>게시물 한 건 기준</h2>
-          <p>확인된 콘텐츠를 기준으로 지표별 중앙값과 평균을 계산했어요.</p>
+          <p>확인된 수치만 모아 중앙값과 평균을 계산했어요.</p>
         </div>
         {hasPosts || hasReels ? (
           <div
@@ -79,10 +79,8 @@ export function ExplorerPerformance({ result }: { result: DiscoveryResult }) {
       <details className="explorer-performance-method">
         <summary>이상치 제외 기준</summary>
         <p>
-          지표를 {MIN_OUTLIER_SAMPLE}개 이상 확인하면, 1사분위수에서 사분위
-          범위의 1.5배를 뺀 값보다 작거나 3사분위수에 1.5배를 더한 값보다 큰
-          수치를 제외해 평균을 다시 계산해요. 사분위수는 R의 Type 7 방식으로
-          보간해요. 1·3사분위수가 같으면 그 값만 포함해요.
+          수치가 {MIN_OUTLIER_SAMPLE}개 이상이면 중앙 50% 범위 양쪽으로 그 폭의
+          1.5배를 벗어난 값을 빼고 평균을 다시 계산해요.
         </p>
         <a
           href="https://itl.nist.gov/div898/handbook/prc/section1/prc16.htm"
@@ -96,11 +94,7 @@ export function ExplorerPerformance({ result }: { result: DiscoveryResult }) {
       <div className="explorer-performance-audience">
         <div>
           <h3>팔로워 대비 반응</h3>
-          <p>
-            콘텐츠당 좋아요와 댓글의 중앙값을 팔로워 수로 나눠 1,000명 기준으로
-            환산했어요. 비팔로워의 반응도 포함되며, 이 수치만으로 팔로워 구매
-            여부를 판단할 수 없어요.
-          </p>
+          <p>좋아요와 댓글의 중앙값을 팔로워 1,000명 기준으로 맞췄어요.</p>
         </div>
         <dl className="explorer-performance-audience-values">
           <div>
@@ -128,8 +122,8 @@ export function ExplorerPerformance({ result }: { result: DiscoveryResult }) {
           </div>
         </dl>
         <p>
-          ROP는 좋아요와 댓글이 모두 확인된 콘텐츠당 평균 반응을 팔로워 수로
-          나눈 값이에요. 같은 사람의 여러 반응도 포함해요.
+          ROP는 콘텐츠 한 건의 평균 반응(좋아요와 댓글 합계)을 팔로워 수로 나눈
+          비율이에요.
         </p>
       </div>
     </section>
@@ -172,8 +166,8 @@ function DistributionCard({
       </dl>
       <p className="explorer-performance-sample">
         {adjustedMean === null
-          ? `확인된 콘텐츠 ${MIN_OUTLIER_SAMPLE}개부터 이상치 제외 평균을 계산해요.`
-          : `${count.format(sample - excluded)}개 기준 · ${count.format(excluded)}개 제외${q1 === q3 ? " · 사분위 범위 0" : ""}`}
+          ? `수치 ${MIN_OUTLIER_SAMPLE}개부터 표시해요.`
+          : `${count.format(sample - excluded)}개 반영 · ${count.format(excluded)}개 제외${q1 === q3 ? " · 중앙 50%가 같은 값" : ""}`}
       </p>
     </div>
   );

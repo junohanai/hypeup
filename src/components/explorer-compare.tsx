@@ -88,7 +88,7 @@ function jobLabel(job?: Job) {
     case "queued":
       return "분석 대기";
     case "retrying":
-      return "다른 분석이 끝나기를 기다리는 중";
+      return "잠시 후 재시도";
     case "looking":
       if (job.progress?.retrying) return "프로필을 다시 불러오는 중";
       if (job.progress?.stage === "collecting") return "콘텐츠 지표 확인 중";
@@ -240,7 +240,7 @@ export function ExplorerCompare({
       return;
     }
     if (usernames.includes(username)) {
-      setMessage("이미 비교 목록에 있는 계정이에요.");
+      setMessage("이미 추가한 계정이에요.");
       return;
     }
     if (!editing && usernames.length >= DISCOVERY_COMPARISON_LIMIT) return;
@@ -334,9 +334,9 @@ export function ExplorerCompare({
           aria-labelledby="explorer-compare-heading"
         >
           <p className="explorer-compare-kicker">Creator Explorer</p>
-          <h1 id="explorer-compare-heading">인플루언서 비교</h1>
+          <h1 id="explorer-compare-heading">인플루언서 AB 테스트</h1>
           <p className="explorer-compare-intro">
-            최대 네 계정의 콘텐츠 반응과 성과 분포를 한눈에 비교해 보세요.
+            최대 4명의 좋아요·댓글·조회수를 비교해 보세요.
           </p>
         </section>
 
@@ -371,8 +371,7 @@ export function ExplorerCompare({
             </ul>
           ) : (
             <p className="explorer-compare-empty-text">
-              탐색 화면에서 계정을 담거나 아래에 인스타그램 아이디를 직접 입력할
-              수 있어요.
+              탐색에서 고르거나 아래에 아이디를 입력하세요.
             </p>
           )}
 
@@ -443,7 +442,8 @@ export function ExplorerCompare({
             </p>
           ) : null}
 
-          {accounts.length ? (
+          {accounts.length &&
+          (busy || temporarilyBlocked || measured.length < accounts.length) ? (
             <div className="explorer-compare-actions">
               <div role="status" aria-atomic="true">
                 {activeStatus ? (
@@ -454,16 +454,12 @@ export function ExplorerCompare({
                     · {jobLabel(jobs.get(activeStatus.username))}
                   </p>
                 ) : temporarilyBlocked ? (
-                  <p>Instagram 조회 제한으로 남은 분석을 멈췄어요.</p>
+                  <p>조회 제한으로 분석을 멈췄어요.</p>
                 ) : missing.length ? (
-                  <p>
-                    저장된 결과는 바로 표시하고, 없는 {missing.length}개 계정만
-                    분석해요.
-                  </p>
+                  <p>저장된 결과가 없는 계정만 새로 분석해요.</p>
                 ) : (
                   <p>
-                    {measured.length} / {accounts.length}개 계정 결과를 확인할
-                    수 있어요.
+                    {measured.length} / {accounts.length}개 분석 완료
                   </p>
                 )}
               </div>
@@ -496,7 +492,7 @@ export function ExplorerCompare({
             aria-labelledby="explorer-compare-results"
           >
             <div className="explorer-compare-heading">
-              <h2 id="explorer-compare-results">콘텐츠 성과 비교</h2>
+              <h2 id="explorer-compare-results">비교 결과</h2>
               <span className="explorer-compare-meta-count">
                 {measured.length}개 계정
               </span>
@@ -551,7 +547,7 @@ export function ExplorerCompare({
           </section>
         ) : accounts.length ? (
           <div className="explorer-compare-waiting">
-            확인된 결과부터 여기에 표시돼요.
+            분석이 끝난 계정부터 결과를 볼 수 있어요.
           </div>
         ) : null}
       </main>
@@ -651,7 +647,7 @@ function MedianChart({
     >
       <h3 id="explorer-compare-median">콘텐츠당 {label} 중앙값</h3>
       <p className="explorer-compare-chart-note">
-        수치가 확인된 콘텐츠를 크기순으로 정렬했을 때 가운데에 오는 값이에요.
+        수치를 크기순으로 놓았을 때 가운데 값이에요.
       </p>
       <ul className="explorer-compare-bars">
         {accounts.map((account) => {
@@ -683,12 +679,12 @@ function MedianChart({
               </div>
               <span className="explorer-compare-sample">
                 {sample
-                  ? `측정 ${count.format(sample)}개${sample < MIN_OUTLIER_SAMPLE ? " · 표본 적음" : ""} · 평균 ${displayNumber(mean)}`
+                  ? `${count.format(sample)}건 확인${sample < MIN_OUTLIER_SAMPLE ? " · 표본 적음" : ""} · 평균 ${displayNumber(mean)}`
                   : "확인된 수치 없음"}
               </span>
               {excluded > 0 && adjustedMean !== null ? (
                 <span className="explorer-compare-sample">
-                  극단값 {displayNumber(excluded)}개 제외 시 평균{" "}
+                  이상치 {displayNumber(excluded)}건 제외 · 평균{" "}
                   {displayNumber(adjustedMean)}
                 </span>
               ) : null}
@@ -727,11 +723,11 @@ function QuartileChart({
       className="explorer-compare-chart"
       aria-labelledby="explorer-compare-quartile"
     >
-      <h3 id="explorer-compare-quartile">{label} 분포</h3>
+      <h3 id="explorer-compare-quartile">{label} 범위</h3>
       <p className="explorer-compare-chart-note">
         {mode === "range"
-          ? "선은 하위 25% 지점부터 상위 25% 지점까지, 점은 중앙값이에요."
-          : "각 계정의 세 분위수를 이은 선이에요. 시간에 따른 변화가 아니에요."}
+          ? "선의 양끝은 낮은 편과 높은 편, 큰 점은 중앙값이에요."
+          : "낮은 편, 중앙값, 높은 편을 계정별로 비교해요."}
       </p>
       {showPlot ? (
         <div
@@ -751,7 +747,7 @@ function QuartileChart({
             aria-pressed={mode === "line"}
             onClick={() => setMode("line")}
           >
-            분위수 선
+            선 그래프
           </button>
         </div>
       ) : null}
@@ -767,7 +763,7 @@ function QuartileChart({
           className="explorer-compare-plot"
           viewBox={`0 0 330 ${plotHeight}`}
           role="img"
-          aria-label={`${label}의 25%, 중앙값, 75% 지점을 연결한 분포 그래프. 아래에 실제 숫자가 있어요.`}
+          aria-label={`계정별 ${label} 범위와 중앙값`}
         >
           {[0, max / 2, max].map((value, index) => (
             <g key={value}>
@@ -840,18 +836,20 @@ function QuartileChart({
           })}
         </svg>
       ) : (
-        <p className="explorer-compare-no-metric">
-          이 지표의 분포를 표시할 수 없어요.
-        </p>
+        <p className="explorer-compare-no-metric">확인된 수치가 없어요.</p>
       )}
       <table className="explorer-compare-quartiles">
-        <caption className="sr-only">{label} 계정별 분포 수치</caption>
+        <caption className="sr-only">계정별 {label} 범위와 중앙값</caption>
         <thead>
           <tr>
             <th scope="col">계정</th>
-            <th scope="col">25%</th>
+            <th scope="col" title="하위 25% 지점">
+              낮은 편
+            </th>
             <th scope="col">중앙값</th>
-            <th scope="col">75%</th>
+            <th scope="col" title="상위 25% 지점">
+              높은 편
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -889,9 +887,9 @@ function QuantileLines({
   maximum: number;
 }) {
   const axes = [
-    { x: 75, label: "25%" },
+    { x: 75, label: "낮은 편" },
     { x: 183, label: "중앙값" },
-    { x: 291, label: "75%" },
+    { x: 291, label: "높은 편" },
   ];
   const y = (value: number) => 96 - (value / maximum) * 82;
   return (
@@ -899,7 +897,7 @@ function QuantileLines({
       className="explorer-compare-plot"
       viewBox="0 0 330 120"
       role="img"
-      aria-label={`${label}의 25%, 중앙값, 75% 지점을 계정별로 연결한 선 그래프`}
+      aria-label={`계정별 ${label} 선 그래프`}
     >
       {[0, maximum / 2, maximum].map((value) => (
         <g key={value}>
@@ -971,8 +969,7 @@ function AudienceComparison({ accounts }: { accounts: MeasuredAccount[] }) {
         <h3 id="explorer-compare-audience">팔로워 대비 반응</h3>
       </div>
       <p className="explorer-compare-chart-note">
-        좋아요와 댓글의 중앙값을 팔로워 1,000명 기준으로 환산했어요. 팔로우하지
-        않는 사람의 반응도 포함되므로 팔로워의 진위나 정상 비율을 뜻하지 않아요.
+        계정 규모가 달라도 비교할 수 있게 팔로워 1,000명 기준으로 표시해요.
       </p>
       <ul className="explorer-compare-audience-grid">
         {accounts.map((account) => {
@@ -1011,16 +1008,16 @@ function AudienceComparison({ accounts }: { accounts: MeasuredAccount[] }) {
               </dl>
               <p className="explorer-compare-sample">
                 {ropSample
-                  ? `ROP 측정 ${count.format(ropSample)}개${ropSample < 5 ? " · 표본 적음" : ""}`
-                  : "ROP를 확인할 수 없어요."}
+                  ? `ROP ${count.format(ropSample)}건 기준${ropSample < 5 ? " · 표본 적음" : ""}`
+                  : "ROP 수치 없음"}
               </p>
             </li>
           );
         })}
       </ul>
       <p className="explorer-compare-footnote">
-        ROP에는 좋아요와 댓글이 모두 확인된 콘텐츠만 넣었어요. 수치가 없으면 —로
-        표시해요.
+        ROP는 게시물당 평균 반응(좋아요와 댓글의 합)을 팔로워 수로 나눈
+        값이에요.
       </p>
     </section>
   );

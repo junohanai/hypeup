@@ -61,7 +61,7 @@ export function ExplorerCompareLink({ selection }: { selection: string[] }) {
       preload={false}
     >
       <GitCompareArrows className="size-4" aria-hidden />
-      비교하기
+      AB 테스트
       {selection.length ? (
         <span
           className="explorer-selection-count"
