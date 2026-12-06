@@ -23,6 +23,11 @@ export type DiscoveryResult = {
   followers: number | null;
   following: number | null;
   mediaCount: number | null;
+  profileSample?: {
+    collected: number;
+    analyzed: number;
+    totalApproximate?: boolean;
+  };
   items: DiscoveryItem[];
   reelsUnavailable: boolean;
   coverage?: "complete" | "partial" | "portfolio";
@@ -110,10 +115,18 @@ export function readUiCount(text: string | null | undefined): number | null {
   return Number.isSafeInteger(value) ? value : null;
 }
 
-export function readLabeledCount(text: string, label: RegExp): number | null {
+export function readLabeledCountSample(text: string, label: RegExp) {
   const units = `(?:${label.source})(?![a-z])`;
   const number = `(${countNumber})(?![\\d.])`;
   const preceding = new RegExp(`(?:^|[^\\d.,])${number}\\s*${units}`, "i");
   const following = new RegExp(`${units}\\s*[:：]?\\s*${number}`, "i");
-  return readUiCount(preceding.exec(text)?.[1] ?? following.exec(text)?.[1]);
+  const raw = preceding.exec(text)?.[1] ?? following.exec(text)?.[1] ?? "";
+  const count = readUiCount(raw);
+  return count === null
+    ? null
+    : { count, approximate: /[kmb천만억]$/i.test(raw.trim()) };
+}
+
+export function readLabeledCount(text: string, label: RegExp): number | null {
+  return readLabeledCountSample(text, label)?.count ?? null;
 }

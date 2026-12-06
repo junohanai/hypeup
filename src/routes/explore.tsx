@@ -597,6 +597,9 @@ function ExplorerResults({
         summary={summary}
         {...controls}
       />
+      {summary.analysisCoverage ? (
+        <AnalysisCoverage coverage={summary.analysisCoverage} />
+      ) : null}
       <ExplorerPerformance result={result} />
       <ContentDetails result={result} />
     </div>
@@ -689,13 +692,100 @@ function DiscoveryReport({
           ))}
         </dl>
       </div>
-      <p className="explorer-coverage">
-        {summary.coverage === "portfolio"
-          ? `Lens 포트폴리오 ${integer.format(summary.collected)}개 기준`
-          : `콘텐츠 ${integer.format(summary.collected)}개 기준`}
-        {summary.coverage === "partial" ? " · 일부 콘텐츠만 집계했어요" : ""}
-        {result.source === "browser" ? " · 축약된 수치는 근삿값이에요" : ""}
-      </p>
+      <ReportScope result={result} summary={summary} />
+    </section>
+  );
+}
+
+function ReportScope({
+  result,
+  summary,
+}: {
+  result: DiscoveryResult;
+  summary: ReturnType<typeof summarizeDiscovery>;
+}) {
+  const notes = [];
+  if (summary.coverage === "portfolio")
+    notes.push(`Lens 포트폴리오 ${integer.format(summary.collected)}개 기준`);
+  if (summary.coverage === "partial") notes.push("일부 콘텐츠만 확인했어요");
+  if (summary.coverage !== "portfolio" && summary.reelViews.collected > 0)
+    notes.push(
+      `릴스 ${integer.format(summary.reelViews.collected)}개 중 ${integer.format(summary.reelViews.measured)}개의 조회수 확인`,
+    );
+  if (result.source === "browser") notes.push("축약된 수치는 근삿값이에요");
+  return notes.length ? (
+    <p className="explorer-coverage">{notes.join(" · ")}</p>
+  ) : null;
+}
+
+function AnalysisCoverage({
+  coverage,
+}: {
+  coverage: NonNullable<
+    ReturnType<typeof summarizeDiscovery>["analysisCoverage"]
+  >;
+}) {
+  const {
+    profileTotal,
+    analyzed,
+    collected,
+    share,
+    approximate,
+    needsRefresh,
+  } = coverage;
+  const hasRatio = !needsRefresh && share !== null && profileTotal !== null;
+  let value = `${integer.format(analyzed)}개`;
+  let caption = "프로필 게시물 수를 확인할 수 없어 비율은 표시하지 않아요.";
+  if (needsRefresh) {
+    value = "—";
+    caption = "새로 분석하면 프로필 게시물 기준 공개도를 확인할 수 있어요.";
+  } else if (hasRatio) {
+    const formattedShare =
+      share < 1 && share >= 0.99995 ? ">99.99%" : formatReactionRate(share);
+    const prefix = approximate ? "약 " : "";
+    value = prefix + formattedShare;
+    caption = `프로필 게시물 ${prefix}${integer.format(profileTotal)}개 중 ${integer.format(analyzed)}개 분석`;
+  } else if (profileTotal === 0 && collected === 0) {
+    caption = "프로필 게시물 0개";
+  } else if (profileTotal !== null) {
+    caption = "프로필 게시물 수와 수집 범위가 달라 비율을 표시하지 않아요.";
+  }
+  const collectionNote =
+    needsRefresh && collected > 0
+      ? `수집한 콘텐츠 ${integer.format(collected)}개 중 ${integer.format(analyzed)}개 분석`
+      : !needsRefresh && collected !== analyzed
+        ? `콘텐츠 ${integer.format(collected)}개 확인`
+        : null;
+
+  return (
+    <section
+      id="explorer-analysis-coverage"
+      className="explorer-analysis-coverage"
+      aria-labelledby="explorer-analysis-coverage-title"
+    >
+      <div className="explorer-analysis-coverage-intro">
+        <h2 id="explorer-analysis-coverage-title">분석 공개도</h2>
+        <p>좋아요, 댓글, 조회수 중 하나라도 확인된 콘텐츠를 집계해요.</p>
+      </div>
+      <div className="explorer-analysis-coverage-reading">
+        <strong
+          className="explorer-analysis-coverage-value"
+          aria-hidden={needsRefresh || undefined}
+        >
+          {value}
+        </strong>
+        <p className="explorer-analysis-coverage-caption">{caption}</p>
+        {hasRatio ? (
+          <div className="explorer-analysis-coverage-track" aria-hidden="true">
+            <span style={{ transform: `scaleX(${share})` }} />
+          </div>
+        ) : null}
+        {collectionNote ? (
+          <p className="explorer-analysis-coverage-collected">
+            {collectionNote}
+          </p>
+        ) : null}
+      </div>
     </section>
   );
 }

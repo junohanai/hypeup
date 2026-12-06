@@ -37,6 +37,14 @@ const resultSchema = z.object({
   followers: count,
   following: count,
   mediaCount: count,
+  profileSample: z
+    .object({
+      collected: z.number().int().nonnegative().max(1_500),
+      analyzed: z.number().int().nonnegative().max(1_500),
+      totalApproximate: z.boolean().optional(),
+    })
+    .refine(({ collected, analyzed }) => analyzed <= collected)
+    .optional(),
   items: z
     .array(
       z.object({

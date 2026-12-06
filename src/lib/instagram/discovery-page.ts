@@ -9,6 +9,7 @@ import {
   instagramImageUrl,
   instagramProfileUrl,
   readLabeledCount,
+  readLabeledCountSample,
   readUiCount,
   type DiscoveryItem,
   type DiscoveryProgressListener,
@@ -24,14 +25,23 @@ const mediaLinks =
 const gridSettleMs = 750;
 const hoverSettleMs = 280;
 const maxTileAttempts = 2;
+const reelViewRetryBudgetMs = 360;
+const maxReelViewRetries = 2;
 const noPosts = /no posts yet|게시물 없음|게시물이 없습니다/i;
 const noReels = /no reels yet|아직 릴스가 없|릴스가 없습니다/i;
 const publicLimit = /log in to (see|view|load) more|더 보려면 로그인/i;
 const metricLabels = {
   likes: /likes?|좋아요/i,
   comments: /comments?|댓글/i,
-  views: /plays?|views?|조회수?|재생/i,
+  views: /(?:plays?|views?)(?:\s+count)?|조회(?:\s*수)?|재생(?:\s*수)?/i,
 };
+const viewBadgeLabel =
+  /^(?:(?:reel\s+)?(?:view|play)\s+count(?:\s+icon)?|views|plays|(?:조회|재생)\s*수(?:\s+아이콘)?)$/i;
+const shortViewBadgeLabel = /^(?:view|play|조회|재생)$/i;
+const viewCountLabel = new RegExp(
+  String.raw`^(?:${metricLabels.views.source})(?:\s*[:：]?\s*\d[\d,.]*(?:\s*[kmb천만억])?)$|^\d[\d,.]*(?:\s*[kmb천만억])?\s*(?:${metricLabels.views.source})$`,
+  "i",
+);
 
 export class InstagramPageUnavailable extends Error {
   readonly status: Exclude<PageStatus, "ok">;
@@ -315,6 +325,7 @@ async function readProfile(page: Page) {
     };
   });
   const text = `${profile.header}\n${profile.description}`;
+  const posts = readLabeledCountSample(text, /posts?|게시물/);
   return {
     avatarUrl: instagramImageUrl(profile.avatar),
     followers:
@@ -325,7 +336,8 @@ async function readProfile(page: Page) {
       readUiCount(profile.following.title) ??
       readLabeledCount(profile.following.text ?? "", /following|팔로잉/) ??
       readLabeledCount(text, /following|팔로잉/),
-    mediaCount: readLabeledCount(text, /posts?|게시물/),
+    mediaCount: posts?.count ?? null,
+    totalApproximate: posts?.approximate ?? false,
   };
 }
 
@@ -377,12 +389,12 @@ async function readVisibleMetrics(
   allowBareReelViews = false,
 ) {
   const entries = await anchor.evaluate(
-    (node, metricPatterns) => {
+    (node, { metricPatterns, viewBadge, shortViewBadge, viewCount }) => {
       const anchor = node as HTMLElement;
-      const tile = (() => {
+      const tileShell = (maxDepth: number) => {
         // The visible overlay can be a sibling of the anchor or its wrapper.
         let shell = anchor;
-        for (let depth = 0; depth < 2; depth++) {
+        for (let depth = 0; depth < maxDepth; depth++) {
           const parent = shell.parentElement;
           if (
             !parent ||
@@ -394,7 +406,11 @@ async function readVisibleMetrics(
           shell = parent;
         }
         return shell;
-      })();
+      };
+      const tile = tileShell(2);
+      // Reel count badges may be positioned alongside a more deeply wrapped
+      // link. Only explicit view labels may use this wider, single-tile shell.
+      const viewTile = tileShell(4);
       const isPainted = (element: Element) => {
         for (let el: Element | null = element; el; el = el.parentElement) {
           const style = getComputedStyle(el);
@@ -435,8 +451,11 @@ async function readVisibleMetrics(
       const patterns = metricPatterns.map(
         (pattern) => new RegExp(pattern, "i"),
       );
+      const isViewBadge = new RegExp(viewBadge, "i");
+      const isShortViewBadge = new RegExp(shortViewBadge, "i");
+      const isViewCount = new RegExp(viewCount, "i");
       const atoms = [
-        ...tile.querySelectorAll("[aria-label], [title], svg title"),
+        ...viewTile.querySelectorAll("[aria-label], [title], svg title"),
       ].flatMap((e) => {
         // An SVG title has no layout rect of its own. Its rendered icon does.
         const element = e.matches("svg title") ? e.closest("svg") : e;
@@ -445,16 +464,30 @@ async function readVisibleMetrics(
           e.getAttribute("title") ??
           e.textContent ??
           "";
+        const trimmed = label.trim();
         const metric = patterns.findIndex((pattern) => pattern.test(label));
         return element && metric !== -1 && isVisible(element)
-          ? [{ element, label, metric }]
+          ? [{ element, label: trimmed, metric }]
           : [];
       });
-      const labels = atoms.map(({ element, label, metric }) => {
+      const labels = atoms.flatMap(({ element, label, metric }) => {
+        const isView = metric === 2;
+        const shortView = isView && isShortViewBadge.test(label);
+        if (
+          isView
+            ? shortView
+              ? !tile.contains(element) ||
+                Boolean(element.closest('button, [role="button"]'))
+              : !(isViewBadge.test(label) || isViewCount.test(label))
+            : !tile.contains(element)
+        )
+          return [];
+        const shell = isView && !shortView ? viewTile : tile;
         const candidates = new Set<string>();
         const sample = (other: Element | null) => {
           if (
             !(other instanceof HTMLElement) ||
+            other === shell ||
             !isVisible(other) ||
             atoms.some(
               (atom) => atom.metric !== metric && other.contains(atom.element),
@@ -464,9 +497,21 @@ async function readVisibleMetrics(
           const value = visibleText(other);
           if (value) candidates.add(value);
         };
+        if (shortView) {
+          // "Play" may be an action, not a count. Only accept an otherwise
+          // bare number inside the icon's compact, non-interactive wrapper.
+          const pill = element.parentElement;
+          if (
+            pill &&
+            pill !== anchor &&
+            !pill.querySelector('a[href], button, [role="button"]')
+          )
+            sample(pill);
+          return [{ label, isView, candidates: [...candidates] }];
+        }
         for (
           let node: Element | null = element, depth = 0;
-          node && node !== tile && depth < 4;
+          node && node !== shell && depth < 4;
           node = node.parentElement, depth++
         ) {
           sample(node);
@@ -478,10 +523,12 @@ async function readVisibleMetrics(
                 node!.contains(atom.element) &&
                 atom.metric !== metric,
             )
-          )
+          ) {
             sample(node.nextElementSibling);
+            if (isView) sample(node.previousElementSibling);
+          }
         }
-        return { label, candidates: [...candidates] };
+        return [{ label, isView, candidates: [...candidates] }];
       });
       const rows = Array.from(tile.querySelectorAll('ul, [role="list"]'))
         .filter(isVisible)
@@ -501,11 +548,19 @@ async function readVisibleMetrics(
         image: image?.currentSrc || image?.src,
       };
     },
-    Object.values(metricLabels).map((pattern) => pattern.source),
+    {
+      metricPatterns: Object.values(metricLabels).map(
+        (pattern) => pattern.source,
+      ),
+      viewBadge: viewBadgeLabel.source,
+      shortViewBadge: shortViewBadgeLabel.source,
+      viewCount: viewCountLabel.source,
+    },
     { timeout: timeLeft(deadline, 500) },
   );
   const read = (label: RegExp) => {
     for (const atom of entries.labels) {
+      if (atom.isView) continue;
       const labeledValue = readLabeledCount(atom.label, label);
       if (labeledValue !== null) return labeledValue;
       if (label.test(atom.label)) {
@@ -517,6 +572,19 @@ async function readVisibleMetrics(
     }
     return readLabeledCount(entries.text, label);
   };
+  const readView = () => {
+    for (const atom of entries.labels) {
+      if (!atom.isView) continue;
+      const labeledValue = readLabeledCount(atom.label, metricLabels.views);
+      if (labeledValue !== null) return labeledValue;
+      const visibleValues = new Set(
+        atom.candidates.map(readUiCount).filter((value) => value !== null),
+      );
+      // Do not choose a bare number if several adjacent candidates disagree.
+      if (visibleValues.size === 1) return [...visibleValues][0];
+    }
+    return readLabeledCount(entries.text, metricLabels.views);
+  };
   // Instagram's two-item hover list is ordered likes, then comments.
   const pair = entries.rows.find(
     (row) =>
@@ -527,7 +595,7 @@ async function readVisibleMetrics(
     likes: read(metricLabels.likes) ?? readUiCount(pair?.[0]),
     comments: read(metricLabels.comments) ?? readUiCount(pair?.[1]),
     views:
-      read(metricLabels.views) ??
+      readView() ??
       (allowBareReelViews && !entries.hovered && entries.labels.length === 0
         ? readUiCount(entries.text)
         : null),
@@ -594,6 +662,16 @@ function needsMetrics(item: DiscoveryItem) {
   );
 }
 
+function missingReelViews(item: DiscoveryItem) {
+  return item.kind === "reel" && item.views === null;
+}
+
+function hasEngagementWithoutReelViews(item: DiscoveryItem) {
+  return (
+    missingReelViews(item) && item.likes !== null && item.comments !== null
+  );
+}
+
 function fillVisibleMetrics(item: DiscoveryItem, metrics: VisibleMetrics) {
   const previous = [item.likes, item.comments, item.views];
   item.imageUrl = metrics.imageUrl ?? item.imageUrl;
@@ -615,11 +693,29 @@ async function readTile(
   isReels: boolean,
   retry: boolean,
 ) {
-  const before = await readVisibleMetrics(anchor, deadline, isReels).catch(
-    () => null,
-  );
-  if (before) fillVisibleMetrics(item, before);
+  const sample = async (until: number) => {
+    const visible = await readVisibleMetrics(anchor, until, isReels).catch(
+      () => null,
+    );
+    return visible ? fillVisibleMetrics(item, visible) : null;
+  };
+  await sample(deadline);
   if (!needsMetrics(item) || Date.now() >= deadline) return;
+
+  if (retry) {
+    // The idle Reel badge and the hover engagement overlay can be mutually
+    // exclusive. Observe the resting badge before hovering the tile again.
+    await page.mouse.move(0, 0).catch(() => undefined);
+    if (isReels && missingReelViews(item) && Date.now() < deadline) {
+      const restUntil = Math.min(deadline, Date.now() + 75);
+      await sample(restUntil);
+      if (missingReelViews(item) && Date.now() < restUntil) {
+        await page.waitForTimeout(Math.max(0, restUntil - Date.now()));
+        if (Date.now() < deadline) await sample(deadline);
+      }
+      if (!needsMetrics(item) || Date.now() >= deadline) return;
+    }
+  }
 
   // Hover at the actual hit-tested viewport point. Locator.hover can scroll a
   // partially visible tile into place, invalidating the current viewport scan.
@@ -641,10 +737,6 @@ async function readTile(
     )
     .catch(() => null);
   if (!point) return;
-  if (retry) {
-    // A pointer left on a tile after scrolling may not have fired a new enter.
-    await page.mouse.move(0, 0).catch(() => undefined);
-  }
   const moved = await page.mouse.move(point.x, point.y).then(
     () => true,
     () => false,
@@ -655,16 +747,13 @@ async function readTile(
   while (Date.now() < deadline) {
     // Read once more at the end of the wait. A CSS transition can paint
     // between the preceding poll and the deadline on the next frame.
-    const metrics = await readVisibleMetrics(
-      anchor,
-      Math.min(deadline, until + 80),
-    ).catch(() => null);
-    if (!metrics) return;
-    const gainedMetric = fillVisibleMetrics(item, metrics);
+    const gainedMetric = await sample(Math.min(deadline, until + 80));
+    if (gainedMetric === null) return;
     if (!needsMetrics(item)) return;
     // Values usually arrive as one overlay. Give a late companion field a
     // short chance without waiting the full budget on a hidden field.
-    if (gainedMetric) until = Math.min(until, Date.now() + 70);
+    if (gainedMetric)
+      until = Math.min(until, Date.now() + (missingReelViews(item) ? 170 : 70));
     const time = until - Date.now();
     if (time <= 0) return;
     await page.waitForTimeout(Math.min(45, time));
@@ -746,6 +835,7 @@ async function readGrid(
     }
     // Work through newly visible tiles before retrying partly measured ones.
     const retries: typeof grid.links = [];
+    const reelViewRetries: typeof grid.links = [];
     for (const link of grid.links) {
       if (Date.now() >= deadline) break;
       if (!link.visible) continue;
@@ -753,7 +843,10 @@ async function readGrid(
       const count = attempts.get(link.id) ?? 0;
       if (!needsMetrics(item) || count >= maxTileAttempts) continue;
       if (count) {
-        retries.push(link);
+        (isReels && hasEngagementWithoutReelViews(item)
+          ? reelViewRetries
+          : retries
+        ).push(link);
         continue;
       }
       attempts.set(link.id, 1);
@@ -761,6 +854,30 @@ async function readGrid(
         .locator(`a[href=${JSON.stringify(link.href)}]:visible`)
         .first();
       await readTile(page, anchor, item, deadline, isReels, false);
+      onItem?.(item);
+      if (isReels && hasEngagementWithoutReelViews(item))
+        reelViewRetries.push(link);
+    }
+    // Try the still-visible Reels before scrolling them away, using only a
+    // small share of the remaining grid budget and the same two-attempt cap.
+    const now = Date.now();
+    const viewRetryDeadline = Math.min(
+      deadline,
+      now + Math.min(reelViewRetryBudgetMs, Math.floor((deadline - now) / 5)),
+    );
+    for (const link of reelViewRetries.slice(0, maxReelViewRetries)) {
+      if (Date.now() + 65 >= viewRetryDeadline) break;
+      const item = items.get(link.id)!;
+      if (
+        !hasEngagementWithoutReelViews(item) ||
+        (attempts.get(link.id) ?? 0) >= maxTileAttempts
+      )
+        continue;
+      attempts.set(link.id, maxTileAttempts);
+      const anchor = page
+        .locator(`a[href=${JSON.stringify(link.href)}]:visible`)
+        .first();
+      await readTile(page, anchor, item, viewRetryDeadline, isReels, true);
       onItem?.(item);
     }
     for (const link of retries) {
@@ -978,10 +1095,12 @@ export async function readPublicInstagramPages(
     Date.now() < deadline
       ? await readProfile(profilePage).catch(() => null)
       : null;
+  const mediaTotal =
+    refreshed && refreshed.mediaCount !== null ? refreshed : initial;
   const counts = {
     followers: refreshed?.followers ?? initial.followers,
     following: refreshed?.following ?? initial.following,
-    mediaCount: refreshed?.mediaCount ?? initial.mediaCount,
+    mediaCount: mediaTotal.mediaCount,
     avatarUrl: refreshed?.avatarUrl ?? initial.avatarUrl,
   };
   if (
@@ -1014,6 +1133,25 @@ export async function readPublicInstagramPages(
         profile.value.empty &&
         merged.size === 0
       : merged.size >= counts.mediaCount;
+  const profileSample =
+    profile.status === "fulfilled"
+      ? {
+          collected: items.length,
+          analyzed: items.filter(({ id }) => {
+            const item = merged.get(id);
+            return (
+              item &&
+              [item.likes, item.comments, item.views].some(
+                (metric) =>
+                  metric !== null &&
+                  Number.isSafeInteger(metric) &&
+                  metric >= 0,
+              )
+            );
+          }).length,
+          totalApproximate: mediaTotal.totalApproximate,
+        }
+      : undefined;
   onProgress?.({
     stage: "summarizing",
     found: merged.size,
@@ -1025,6 +1163,7 @@ export async function readPublicInstagramPages(
     username,
     ...counts,
     items: [...merged.values()],
+    profileSample,
     reelsUnavailable: !reelsAvailable,
     coverage:
       profile.status === "fulfilled" &&
