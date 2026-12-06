@@ -3,6 +3,7 @@ import {
   type BrowserContext,
   type Locator,
   type Page,
+  type Request,
 } from "playwright-core";
 import {
   instagramImageUrl,
@@ -60,7 +61,9 @@ function timeLeft(deadline: number, maximum: number): number {
   return Math.max(1, Math.min(maximum, deadline - Date.now()));
 }
 
-class TransientProfileResponse extends Error {}
+class TransientTargetPage extends Error {}
+const transientTransport =
+  /\bnet::ERR_(?:TIMED_OUT|CONNECTION_TIMED_OUT|CONNECTION_RESET|CONNECTION_CLOSED|NETWORK_CHANGED)\b/;
 
 function retryAfterMs(value: string | undefined) {
   const milliseconds =
@@ -78,12 +81,13 @@ function retryAfterMs(value: string | undefined) {
 
 function transientProfileFailure(error: unknown) {
   return (
-    error instanceof TransientProfileResponse ||
+    error instanceof TransientTargetPage ||
     error instanceof errors.TimeoutError ||
     (error instanceof Error &&
-      /\bnet::ERR_(?:TIMED_OUT|CONNECTION_TIMED_OUT|CONNECTION_RESET|CONNECTION_CLOSED|NETWORK_CHANGED)\b|^.*Execution context was destroyed, most likely because of a navigation/.test(
-        error.message,
-      ))
+      (transientTransport.test(error.message) ||
+        /Execution context was destroyed, most likely because of a navigation/.test(
+          error.message,
+        )))
   );
 }
 
@@ -93,10 +97,51 @@ async function openPublicPage(
   deadline: number,
   targetProfile = false,
 ): Promise<void> {
-  const response = await page.goto(url, {
-    waitUntil: "commit",
-    timeout: timeLeft(deadline, 8_000),
+  let failedTransport = false;
+  let reportTransport = () => {};
+  const transportObserved = new Promise<void>((resolve) => {
+    reportTransport = resolve;
   });
+  const context = page.context();
+  const observeNavigationFailure = (request: Request) => {
+    if (!request.isNavigationRequest() || request.url() !== url) return;
+    try {
+      if (
+        request.frame() === page.mainFrame() &&
+        transientTransport.test(request.failure()?.errorText ?? "")
+      ) {
+        failedTransport = true;
+        reportTransport();
+      }
+    } catch {
+      // Without a usable frame, the failed request cannot be attributed.
+    }
+  };
+  if (targetProfile) context.on("requestfailed", observeNavigationFailure);
+  let response;
+  try {
+    response = await page.goto(url, {
+      waitUntil: "commit",
+      timeout: timeLeft(deadline, 8_000),
+    });
+  } catch (error) {
+    // Commit can report an interrupted navigation to Chrome's internal
+    // error page before the underlying request-failed notification arrives.
+    if (
+      targetProfile &&
+      !failedTransport &&
+      error instanceof Error &&
+      error.message.includes("chrome-error://chromewebdata/")
+    )
+      await Promise.race([
+        transportObserved,
+        page.waitForTimeout(timeLeft(deadline, 125)).catch(() => undefined),
+      ]);
+    if (failedTransport) throw new TransientTargetPage();
+    throw error;
+  } finally {
+    if (targetProfile) context.off("requestfailed", observeNavigationFailure);
+  }
   const status = response?.status();
   const headers = response?.headers();
   if (
@@ -132,7 +177,7 @@ async function openPublicPage(
       )
     )
       throw new InstagramPageUnavailable("restricted");
-    throw new TransientProfileResponse();
+    throw new TransientTargetPage();
   }
 
   let markerTimeout: Error | undefined;
