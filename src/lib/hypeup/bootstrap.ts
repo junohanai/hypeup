@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { canManageDiscovery } from "@/lib/instagram/discovery-admin-access.server";
 import { copy } from "./copy";
 import { DEMO_IG_USER_ID, DEMO_USER_ID, isDemoMode } from "./env.server";
 import { getSession, setSessionCookie } from "./session.server";
@@ -26,6 +27,7 @@ export const getBootstrap = createServerFn({ method: "GET" }).handler(async (): 
       webhookSubscribedAt: user.webhookSubscribedAt,
       hasToken: user.hasToken,
       isDemo: user.isDemo,
+      canManageDiscovery: canManageDiscovery(user),
     },
   };
 });

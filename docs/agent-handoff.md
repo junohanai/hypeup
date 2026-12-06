@@ -65,6 +65,8 @@
 - `/explore`는 로그인 없이 Instagram 아이디나 프로필 URL을 받는다. 결과의 첫 장에 계정 규모를 표시하고, 다음 장에서 반응 합계, ROP, 조회수와 수집 범위를 확인한다.
 - 각 평균은 해당 수치가 확인된 게시물만 분모에 넣는다. ROP는 좋아요와 댓글을 모두 확인한 게시물의 평균 반응을 팔로워 수로 나눈 값이다. 중복 반응을 세며 고유 반응자 비율이 아니다. 숨겨졌거나 제공되지 않은 수치는 0으로 처리하지 않는다.
 - 조회 순서는 Business Discovery, 공개 웹 조회, Lens 공개 포트폴리오다. Business Discovery에는 기존 Instagram Login 토큰이 아닌 별도 `IG_DISCOVERY_ACCOUNT_ID`, `IG_DISCOVERY_ACCESS_TOKEN`이 필요하다. 공식 API는 공개 프로페셔널 계정용이다. Vercel은 서버용 Chromium으로 공개 화면을 읽는다. `IG_DISCOVERY_BROWSER_ENABLED=false`로 웹 조회를 끌 수 있고, `IG_DISCOVERY_BROWSER_CDP_URL`이 설정되어 있으면 해당 전용 브라우저를 사용한다. 로그인 요구나 접근 차단을 우회하지 않는다. [Meta Business Discovery](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/business-discovery)
+- 로그인 조회를 활성화하면 Business Discovery 다음에 운영 전용 Sandbox 브라우저를 사용한다. 운영 변수 `IG_DISCOVERY_SANDBOX_NAME`과 `IG_DISCOVERY_VIEWER_HANDLE`에 워커 이름과 조회 전용 계정의 @아이디를 넣는다. 팔로잉이 0인 계정만 사용하고 브라우저에서 직접 로그인한다. 비밀번호나 인증 코드를 Lens에 입력하지 않는다. 화면 공유가 열려 있는 동안에는 조회가 실행되지 않는다. 다른 계정으로 제한을 회피하지 않는다.
+- `/admin`의 연결 확인은 `IG_DISCOVERY_ADMIN_IG_IDS`에 등록된 실제 Lens 계정에만 허용된다. 처음 연결하거나 로그인이 끊긴 후에는 연결 확인을 한 번 눌러야 공개 검색이 시작된다. 점검 시각과 마지막 실제 조회 성공 시각은 별개다. 조회 제한을 만나면 재시도 대기 시간이 지나고 관리자가 확인할 때까지 중단된다. Supabase에는 워커 상태만 기록하고 Instagram 로그인 정보와 조회 대상은 저장하지 않는다.
 
 ## 폰 로그인
 

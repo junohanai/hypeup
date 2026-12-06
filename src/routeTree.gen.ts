@@ -18,6 +18,7 @@ import { Route as ExploreRouteImport } from './routes/explore'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as UsernameInquiryRouteImport } from './routes/$username_.inquiry'
+import { Route as AppAdminRouteImport } from './routes/_app.admin'
 import { Route as AppAutomationsRouteImport } from './routes/_app.automations'
 import { Route as AppContactsRouteImport } from './routes/_app.contacts'
 import { Route as AppInboxRouteImport } from './routes/_app.inbox'
@@ -92,6 +93,11 @@ const UsernameInquiryRoute = UsernameInquiryRouteImport.update({
   id: '/$username_/inquiry',
   path: '/$username/inquiry',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AppAdminRoute = AppAdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
+  getParentRoute: () => AppRoute,
 } as any)
 const AppAutomationsRoute = AppAutomationsRouteImport.update({
   id: '/automations',
@@ -254,6 +260,7 @@ export interface FileRoutesByFullPath {
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/$username/inquiry': typeof UsernameInquiryRoute
+  '/admin': typeof AppAdminRoute
   '/automations': typeof AppAutomationsRoute
   '/contacts': typeof AppContactsRoute
   '/inbox': typeof AppInboxRoute
@@ -294,6 +301,7 @@ export interface FileRoutesByTo {
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/$username/inquiry': typeof UsernameInquiryRoute
+  '/admin': typeof AppAdminRoute
   '/automations': typeof AppAutomationsRoute
   '/contacts': typeof AppContactsRoute
   '/inbox': typeof AppInboxRoute
@@ -334,6 +342,7 @@ export interface FileRoutesById {
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/$username_/inquiry': typeof UsernameInquiryRoute
+  '/_app/admin': typeof AppAdminRoute
   '/_app/automations': typeof AppAutomationsRoute
   '/_app/contacts': typeof AppContactsRoute
   '/_app/inbox': typeof AppInboxRoute
@@ -376,6 +385,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/terms'
     | '/$username/inquiry'
+    | '/admin'
     | '/automations'
     | '/contacts'
     | '/inbox'
@@ -416,6 +426,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/terms'
     | '/$username/inquiry'
+    | '/admin'
     | '/automations'
     | '/contacts'
     | '/inbox'
@@ -455,6 +466,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/terms'
     | '/$username_/inquiry'
+    | '/_app/admin'
     | '/_app/automations'
     | '/_app/contacts'
     | '/_app/inbox'
@@ -575,6 +587,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/$username/inquiry'
       preLoaderRoute: typeof UsernameInquiryRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_app/admin': {
+      id: '/_app/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AppAdminRouteImport
+      parentRoute: typeof AppRoute
     }
     '/_app/automations': {
       id: '/_app/automations'
@@ -818,6 +837,7 @@ const AppPostsRouteWithChildren = AppPostsRoute._addFileChildren(
 )
 
 interface AppRouteChildren {
+  AppAdminRoute: typeof AppAdminRoute
   AppAutomationsRoute: typeof AppAutomationsRoute
   AppContactsRoute: typeof AppContactsRoute
   AppInboxRoute: typeof AppInboxRoute
@@ -833,6 +853,7 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppAdminRoute: AppAdminRoute,
   AppAutomationsRoute: AppAutomationsRoute,
   AppContactsRoute: AppContactsRoute,
   AppInboxRoute: AppInboxRoute,

@@ -160,16 +160,33 @@ async function resolveDiscovery(username: string): Promise<DiscoveryResponse> {
   }
   if (browserLookupEnabled()) {
     try {
-      const { discoverThroughBrowser, InstagramPageUnavailable } =
-        await import("./discovery-browser.server");
-      try {
-        return { ok: true, result: await discoverThroughBrowser(username) };
-      } catch (error) {
-        if (!(error instanceof InstagramPageUnavailable)) throw error;
-        if (error.status === "private") {
+      const { getSignedInDiscoveryConfig, runSignedInDiscovery } =
+        await import("./discovery-sandbox.server");
+      if (getSignedInDiscoveryConfig()) {
+        const outcome = await runSignedInDiscovery("lookup", username);
+        if (outcome && "result" in outcome)
+          return { ok: true, result: outcome.result };
+        if (outcome && "outcome" in outcome && outcome.outcome === "private") {
           return { ok: false, username, error: browserErrors.private };
         }
-        browserError = browserErrors[error.status];
+        browserError =
+          outcome?.state === "restricted"
+            ? browserErrors.restricted
+            : outcome?.state === "ready"
+              ? browserErrors.unavailable
+              : "Instagram 공개 조회를 지금 진행할 수 없어요. 잠시 후 다시 시도해 주세요.";
+      } else {
+        const { discoverThroughBrowser, InstagramPageUnavailable } =
+          await import("./discovery-browser.server");
+        try {
+          return { ok: true, result: await discoverThroughBrowser(username) };
+        } catch (error) {
+          if (!(error instanceof InstagramPageUnavailable)) throw error;
+          if (error.status === "private") {
+            return { ok: false, username, error: browserErrors.private };
+          }
+          browserError = browserErrors[error.status];
+        }
       }
     } catch (error) {
       console.warn(

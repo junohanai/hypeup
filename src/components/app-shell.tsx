@@ -12,6 +12,7 @@ import {
   LayoutGrid,
   Menu,
   MessageCircle,
+  MonitorCog,
   ScrollText,
   Settings,
   UsersRound,
@@ -57,11 +58,20 @@ const NAV_GROUPS = [
   },
   {
     label: "계정",
-    items: [{ to: "/settings", label: copy.nav.settings, icon: Settings }],
+    items: [
+      { to: "/settings", label: copy.nav.settings, icon: Settings },
+      { to: "/admin", label: "관리자", icon: MonitorCog },
+    ],
   },
 ] as const;
 
-function DrawerNav({ pathname }: { pathname: string }) {
+function DrawerNav({
+  pathname,
+  canManageDiscovery,
+}: {
+  pathname: string;
+  canManageDiscovery?: boolean;
+}) {
   return (
     <nav aria-label="Lens 메뉴" className="space-y-3">
       {NAV_GROUPS.map((group) => (
@@ -70,6 +80,7 @@ function DrawerNav({ pathname }: { pathname: string }) {
             {group.label}
           </p>
           {group.items.map(({ to, label, icon: Icon }) => {
+            if (to === "/admin" && !canManageDiscovery) return null;
             const active =
               pathname === to ||
               (to !== "/" && pathname.startsWith(`${to}/`)) ||
@@ -353,7 +364,10 @@ export function AppShell({
                 </Link>
               </Dialog.Close>
             </div>
-            <DrawerNav pathname={pathname} />
+            <DrawerNav
+              pathname={pathname}
+              canManageDiscovery={user.canManageDiscovery}
+            />
             <div className="mt-auto border-t border-border pt-4">
               <LensTheme />
             </div>

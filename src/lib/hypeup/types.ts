@@ -24,6 +24,7 @@ export type HypeupUser = {
   webhookSubscribedAt: string | null;
   hasToken: boolean;
   isDemo: boolean;
+  canManageDiscovery?: boolean;
 };
 
 export type MediaItem = {
