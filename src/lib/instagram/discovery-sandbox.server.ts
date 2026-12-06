@@ -1,10 +1,8 @@
 import { randomUUID } from "node:crypto";
+import workerSources from "virtual:lens-discovery-worker";
 import { z } from "zod";
 import { env } from "@/lib/env.server";
 import { instagramImageUrl, normalizeInstagramHandle } from "./discovery";
-import discoverySource from "./discovery.ts?raw";
-import pageSource from "./discovery-page.ts?raw";
-import runnerSource from "./discovery-sandbox-runner.ts?raw";
 import {
   acquireDiscoveryWorker,
   finishDiscoveryWorker,
@@ -13,11 +11,10 @@ import {
 import type { DiscoveryAdminStatus } from "./discovery-admin-types";
 
 const base = "/vercel/sandbox/lens-worker";
-const files = [
-  { path: `${base}/discovery.ts`, content: discoverySource },
-  { path: `${base}/discovery-page.ts`, content: pageSource },
-  { path: `${base}/discovery-sandbox-runner.ts`, content: runnerSource },
-];
+const files = workerSources.map(({ name, content }) => ({
+  path: `${base}/${name}`,
+  content,
+}));
 const count = z
   .number()
   .int()
@@ -144,7 +141,7 @@ export async function runSignedInDiscovery(
       args: [
         "-a",
         "node",
-        `${base}/discovery-sandbox-runner.ts`,
+        `${base}/discovery-sandbox-runner.mjs`,
         job,
         config.viewer,
         username ?? "",

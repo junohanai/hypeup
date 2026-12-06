@@ -11,6 +11,7 @@ import { grokPwaPlugin } from "./scripts/grok-pwa-plugin.mjs";
 // @ts-expect-error JS plugin alongside the TS vite config
 import { appEnvPlugin } from "./scripts/app-env-plugin.mjs";
 import { isMigrationFile } from "./scripts/migration-plan.mjs";
+import { compileDiscoveryWorkerSources } from "./scripts/discovery-worker-source.mjs";
 
 const pwaAssets = new Map([
   ["/__grok/manifest.webmanifest", "/lens.webmanifest"],
@@ -33,6 +34,24 @@ function lensPwaAssetsPlugin(): Plugin {
     name: "lens:pwa-assets",
     configureServer: configure,
     configurePreviewServer: configure,
+  };
+}
+
+function lensDiscoveryWorkerSourcePlugin(): Plugin {
+  const id = "virtual:lens-discovery-worker";
+  const resolved = "\0" + id;
+  return {
+    name: "lens:discovery-worker-source",
+    resolveId(source) {
+      if (source === id) return resolved;
+    },
+    load(source) {
+      if (source === resolved) {
+        for (const file of ["discovery", "discovery-page", "discovery-sandbox-runner"])
+          this.addWatchFile(join(process.cwd(), "src/lib/instagram", `${file}.ts`));
+        return `export default ${JSON.stringify(compileDiscoveryWorkerSources())};`;
+      }
+    },
   };
 }
 
@@ -191,6 +210,7 @@ export default defineConfig(({ command, isPreview }) => ({
     appEnvPlugin(),
     // Keep the platform's install links while serving Lens assets.
     lensPwaAssetsPlugin(),
+    lensDiscoveryWorkerSourcePlugin(),
     // PWA head + ?install=1 tutorial page; runs before Start/Nitro.
     grokPwaPlugin(),
     tailwindcss(),
