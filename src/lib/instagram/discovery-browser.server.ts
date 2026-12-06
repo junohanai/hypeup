@@ -1,6 +1,6 @@
 import { chromium, type Browser } from "playwright-core";
 import { env } from "@/lib/env.server";
-import type { DiscoveryResult } from "./discovery";
+import type { DiscoveryProgressListener, DiscoveryResult } from "./discovery";
 import {
   configureDiscoveryNetwork,
   readPublicInstagramPages,
@@ -35,6 +35,7 @@ async function openBrowser(): Promise<Browser> {
 
 export async function discoverThroughBrowser(
   username: string,
+  onProgress?: DiscoveryProgressListener,
 ): Promise<DiscoveryResult> {
   const browser = await openBrowser();
   try {
@@ -44,7 +45,10 @@ export async function discoverThroughBrowser(
     });
     await configureDiscoveryNetwork(context);
     try {
-      return await readPublicInstagramPages(context, username);
+      return await readPublicInstagramPages(context, username, {
+        stopOnRestriction: false,
+        onProgress,
+      });
     } finally {
       await context.close();
     }

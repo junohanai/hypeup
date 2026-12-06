@@ -39,6 +39,7 @@ import { Route as AppPostsIdRouteImport } from './routes/_app.posts.$id'
 import { Route as ApiAuthInstagramRouteImport } from './routes/api/auth/instagram'
 import { Route as ApiAuthLogoutRouteImport } from './routes/api/auth/logout'
 import { Route as ApiCronRefreshTokensRouteImport } from './routes/api/cron/refresh-tokens'
+import { Route as ApiExploreSearchRouteImport } from './routes/api/explore/search'
 import { Route as ApiInstagramSyncRouteImport } from './routes/api/instagram/sync'
 import { Route as ApiLensProfilePhotoRouteImport } from './routes/api/lens/profile-photo'
 import { Route as ApiWebhooksInstagramRouteImport } from './routes/api/webhooks/instagram'
@@ -199,6 +200,11 @@ const ApiCronRefreshTokensRoute = ApiCronRefreshTokensRouteImport.update({
   path: '/api/cron/refresh-tokens',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiExploreSearchRoute = ApiExploreSearchRouteImport.update({
+  id: '/api/explore/search',
+  path: '/api/explore/search',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiInstagramSyncRoute = ApiInstagramSyncRouteImport.update({
   id: '/api/instagram/sync',
   path: '/api/instagram/sync',
@@ -279,6 +285,7 @@ export interface FileRoutesByFullPath {
   '/api/auth/instagram': typeof ApiAuthInstagramRouteWithChildren
   '/api/auth/logout': typeof ApiAuthLogoutRoute
   '/api/cron/refresh-tokens': typeof ApiCronRefreshTokensRoute
+  '/api/explore/search': typeof ApiExploreSearchRoute
   '/api/instagram/sync': typeof ApiInstagramSyncRoute
   '/api/lens/profile-photo': typeof ApiLensProfilePhotoRoute
   '/api/webhooks/instagram': typeof ApiWebhooksInstagramRoute
@@ -318,6 +325,7 @@ export interface FileRoutesByTo {
   '/api/auth/instagram': typeof ApiAuthInstagramRouteWithChildren
   '/api/auth/logout': typeof ApiAuthLogoutRoute
   '/api/cron/refresh-tokens': typeof ApiCronRefreshTokensRoute
+  '/api/explore/search': typeof ApiExploreSearchRoute
   '/api/instagram/sync': typeof ApiInstagramSyncRoute
   '/api/lens/profile-photo': typeof ApiLensProfilePhotoRoute
   '/api/webhooks/instagram': typeof ApiWebhooksInstagramRoute
@@ -361,6 +369,7 @@ export interface FileRoutesById {
   '/api/auth/instagram': typeof ApiAuthInstagramRouteWithChildren
   '/api/auth/logout': typeof ApiAuthLogoutRoute
   '/api/cron/refresh-tokens': typeof ApiCronRefreshTokensRoute
+  '/api/explore/search': typeof ApiExploreSearchRoute
   '/api/instagram/sync': typeof ApiInstagramSyncRoute
   '/api/lens/profile-photo': typeof ApiLensProfilePhotoRoute
   '/api/webhooks/instagram': typeof ApiWebhooksInstagramRoute
@@ -404,6 +413,7 @@ export interface FileRouteTypes {
     | '/api/auth/instagram'
     | '/api/auth/logout'
     | '/api/cron/refresh-tokens'
+    | '/api/explore/search'
     | '/api/instagram/sync'
     | '/api/lens/profile-photo'
     | '/api/webhooks/instagram'
@@ -443,6 +453,7 @@ export interface FileRouteTypes {
     | '/api/auth/instagram'
     | '/api/auth/logout'
     | '/api/cron/refresh-tokens'
+    | '/api/explore/search'
     | '/api/instagram/sync'
     | '/api/lens/profile-photo'
     | '/api/webhooks/instagram'
@@ -485,6 +496,7 @@ export interface FileRouteTypes {
     | '/api/auth/instagram'
     | '/api/auth/logout'
     | '/api/cron/refresh-tokens'
+    | '/api/explore/search'
     | '/api/instagram/sync'
     | '/api/lens/profile-photo'
     | '/api/webhooks/instagram'
@@ -513,6 +525,7 @@ export interface RootRouteChildren {
   ApiAuthInstagramRoute: typeof ApiAuthInstagramRouteWithChildren
   ApiAuthLogoutRoute: typeof ApiAuthLogoutRoute
   ApiCronRefreshTokensRoute: typeof ApiCronRefreshTokensRoute
+  ApiExploreSearchRoute: typeof ApiExploreSearchRoute
   ApiInstagramSyncRoute: typeof ApiInstagramSyncRoute
   ApiLensProfilePhotoRoute: typeof ApiLensProfilePhotoRoute
   ApiWebhooksInstagramRoute: typeof ApiWebhooksInstagramRoute
@@ -735,6 +748,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronRefreshTokensRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/explore/search': {
+      id: '/api/explore/search'
+      path: '/api/explore/search'
+      fullPath: '/api/explore/search'
+      preLoaderRoute: typeof ApiExploreSearchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/instagram/sync': {
       id: '/api/instagram/sync'
       path: '/api/instagram/sync'
@@ -897,6 +917,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAuthInstagramRoute: ApiAuthInstagramRouteWithChildren,
   ApiAuthLogoutRoute: ApiAuthLogoutRoute,
   ApiCronRefreshTokensRoute: ApiCronRefreshTokensRoute,
+  ApiExploreSearchRoute: ApiExploreSearchRoute,
   ApiInstagramSyncRoute: ApiInstagramSyncRoute,
   ApiLensProfilePhotoRoute: ApiLensProfilePhotoRoute,
   ApiWebhooksInstagramRoute: ApiWebhooksInstagramRoute,

@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -13,19 +14,18 @@ import {
   ArrowRight,
   ArrowUpRight,
   Camera,
-  LoaderCircle,
   Search,
 } from "lucide-react";
 import { LogoMark, Wordmark } from "@/components/logo";
-import { useTaskProgress } from "@/components/route-progress";
 import { LENS_PUBLIC_ORIGIN } from "@/lib/hypeup/public-origin";
-import { searchInstagram } from "@/lib/instagram/discovery-api";
 import { summarizeDiscovery } from "@/lib/instagram/discovery-metrics";
+import { streamDiscoverySearch } from "@/lib/instagram/discovery-stream-client";
 import {
   DISCOVERY_QUERY_LENGTH,
   instagramProfileUrl,
   normalizeInstagramHandle,
   type DiscoveryItem,
+  type DiscoveryProgress,
   type DiscoveryResponse,
   type DiscoveryResult,
 } from "@/lib/instagram/discovery";
@@ -60,16 +60,48 @@ const sourceLabels = {
 };
 const digits = "0123456789".split("");
 
+const searchStages = [
+  {
+    stage: "connecting",
+    label: "연결",
+    title: "공개 조회에 연결하고 있어요",
+  },
+  { stage: "profile", label: "프로필", title: "프로필을 확인하고 있어요" },
+  { stage: "collecting", label: "수집", title: "공개 지표를 모으고 있어요" },
+  { stage: "summarizing", label: "리포트", title: "리포트를 정리하고 있어요" },
+] as const satisfies ReadonlyArray<{
+  stage: DiscoveryProgress["stage"];
+  label: string;
+  title: string;
+}>;
+
+type ActiveSearch = { username: string; progress: DiscoveryProgress };
+
 function Explore() {
-  const startProgress = useTaskProgress();
   const [input, setInput] = useState("");
   const [response, setResponse] = useState<DiscoveryResponse | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [activeSearch, setActiveSearch] = useState<ActiveSearch | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const busy = activeSearch !== null;
   const hasResult = response?.ok === true;
+  const stageIndex = activeSearch
+    ? searchStages.findIndex(
+        ({ stage }) => stage === activeSearch.progress.stage,
+      )
+    : 0;
+  const stageTitle = searchStages[stageIndex].title;
+
+  useEffect(
+    () => () => {
+      request.current?.abort();
+      request.current = null;
+    },
+    [],
+  );
 
   async function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (request.current) return;
     const username = normalizeInstagramHandle(input);
     if (!username) {
       setResponse({
@@ -79,26 +111,41 @@ function Explore() {
       return;
     }
 
-    setBusy(true);
+    const controller = new AbortController();
+    request.current = controller;
+    event.currentTarget.querySelector("input")?.blur();
     setResponse(null);
-    const progress = startProgress({
-      label: "공개 지표 불러오는 중",
-      detail: `@${username}`,
-    });
+    setActiveSearch({ username, progress: { stage: "connecting" } });
     try {
-      const result = await searchInstagram({ data: { username } });
-      setResponse(result);
-      if (result.ok)
-        progress.update({ label: "공개 지표를 가져왔어요", value: 100 });
-    } catch {
-      setResponse({
-        ok: false,
+      const result = await streamDiscoverySearch(
         username,
-        error: "조회가 지연되고 있어요. 잠시 후 다시 시도해 주세요.",
-      });
+        (progress) => {
+          if (request.current !== controller) return;
+          setActiveSearch((current) => ({
+            username,
+            progress: {
+              ...current?.progress,
+              ...progress,
+              retrying: progress.retrying,
+            },
+          }));
+        },
+        controller.signal,
+      );
+      if (request.current === controller) setResponse(result);
+    } catch {
+      if (request.current === controller) {
+        setResponse({
+          ok: false,
+          username,
+          error: "조회가 지연되고 있어요. 잠시 후 다시 시도해 주세요.",
+        });
+      }
     } finally {
-      progress.finish();
-      setBusy(false);
+      if (request.current === controller) {
+        request.current = null;
+        setActiveSearch(null);
+      }
     }
   }
 
@@ -161,13 +208,7 @@ function Explore() {
               className="explorer-search-button"
             >
               {busy ? (
-                <>
-                  <LoaderCircle
-                    className="size-4 motion-safe:animate-spin"
-                    aria-hidden
-                  />
-                  <span className="sr-only">조회 중</span>
-                </>
+                "조회 중"
               ) : (
                 <>
                   검색 <ArrowRight className="size-4" aria-hidden />
@@ -197,6 +238,113 @@ function Explore() {
           />
         ) : null}
       </main>
+      <p className="sr-only" role="status" aria-atomic="true">
+        {activeSearch
+          ? activeSearch.progress.retrying
+            ? `${stageTitle}. 연결이 잠시 지연돼 다시 시도하고 있어요.`
+            : stageTitle
+          : hasResult
+            ? "리포트가 준비됐어요."
+            : ""}
+      </p>
+      {activeSearch ? (
+        <ExplorerSearchProgress
+          search={activeSearch}
+          stageIndex={stageIndex}
+          title={stageTitle}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function ExplorerSearchProgress({
+  search,
+  stageIndex,
+  title,
+}: {
+  search: ActiveSearch;
+  stageIndex: number;
+  title: string;
+}) {
+  const { found, measured, total, retrying } = search.progress;
+  const counts = [
+    { label: "콘텐츠 발견", value: found },
+    { label: "지표 확인", value: measured },
+    { label: "프로필 게시물", value: total },
+  ].filter(
+    (entry): entry is { label: string; value: number } => entry.value != null,
+  );
+
+  return (
+    <div className="explorer-progress-overlay">
+      <section
+        className="explorer-progress"
+        aria-label="공개 지표 조회 진행 상황"
+      >
+        <div
+          className="explorer-progress-ring"
+          role="progressbar"
+          aria-label="공개 지표 조회 단계"
+          aria-valuetext={`총 ${searchStages.length}단계 중 ${stageIndex + 1}단계`}
+        >
+          <svg viewBox="0 0 116 116" fill="none" aria-hidden="true">
+            {searchStages.map(({ stage }, index) => (
+              <circle
+                key={stage}
+                className="explorer-progress-segment"
+                data-state={
+                  index < stageIndex
+                    ? "complete"
+                    : index === stageIndex
+                      ? "active"
+                      : undefined
+                }
+                cx="58"
+                cy="58"
+                r="50"
+                pathLength="100"
+                strokeDasharray="21 79"
+                strokeDashoffset={-25 * index}
+                transform="rotate(-83 58 58)"
+              />
+            ))}
+          </svg>
+          <span className="explorer-progress-step" aria-hidden="true">
+            <strong>{stageIndex + 1}</strong>
+            <span> / {searchStages.length}</span>
+          </span>
+        </div>
+        <div className="explorer-progress-copy">
+          <p className="explorer-progress-handle">@{search.username}</p>
+          <h2>{title}</h2>
+          {retrying ? (
+            <p className="explorer-progress-retry">
+              연결이 잠시 지연돼 다시 시도하고 있어요.
+            </p>
+          ) : null}
+        </div>
+        {counts.length ? (
+          <dl className="explorer-progress-counts">
+            {counts.map(({ label, value }) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{integer.format(value)}개</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        <ol className="explorer-progress-stages" aria-label="조회 단계">
+          {searchStages.map(({ stage, label }, index) => (
+            <li
+              key={stage}
+              aria-current={index === stageIndex ? "step" : undefined}
+            >
+              {label}
+            </li>
+          ))}
+        </ol>
+      </section>
     </div>
   );
 }

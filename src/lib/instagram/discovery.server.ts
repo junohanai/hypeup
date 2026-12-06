@@ -2,6 +2,8 @@ import { env } from "@/lib/env.server";
 import {
   instagramImageUrl,
   type DiscoveryItem,
+  type DiscoveryProgress,
+  type DiscoveryProgressListener,
   type DiscoveryResponse,
   type DiscoveryResult,
 } from "./discovery";
@@ -60,6 +62,7 @@ function apiItem(media: PublicMedia): DiscoveryItem | null {
 
 async function discoverThroughApi(
   username: string,
+  onProgress: DiscoveryProgressListener,
 ): Promise<DiscoveryResult | null> {
   const token = env("IG_DISCOVERY_ACCESS_TOKEN");
   const accountId = env("IG_DISCOVERY_ACCOUNT_ID");
@@ -87,6 +90,7 @@ async function discoverThroughApi(
   };
   const profile = await fetchPage(null);
   if (profile?.username?.toLowerCase() !== username) return null;
+  onProgress({ stage: "profile", total: profile.media_count ?? null });
   const items = new Map<string, DiscoveryItem>();
   const seen = new Set<string>();
   let coverage: DiscoveryResult["coverage"] =
@@ -99,6 +103,15 @@ async function discoverThroughApi(
       if (item) items.set(item.id, item);
       else hasUnrecognizedMedia = true;
     }
+    onProgress({
+      stage: "collecting",
+      total: profile.media_count ?? null,
+      found: items.size,
+      measured: [...items.values()].filter(
+        (item) =>
+          item.likes !== null || item.comments !== null || item.views !== null,
+      ).length,
+    });
     const after: string | undefined = page.paging?.cursors?.after;
     const reachedTotal =
       profile.media_count !== undefined && items.size >= profile.media_count;
@@ -133,7 +146,13 @@ async function discoverThroughApi(
   };
 }
 
-const pending = new Map<string, Promise<DiscoveryResponse>>();
+type PendingSearch = {
+  result: Promise<DiscoveryResponse>;
+  listeners: Set<DiscoveryProgressListener>;
+  latest?: DiscoveryProgress;
+};
+const pending = new Map<string, PendingSearch>();
+const stageOrder = { connecting: 0, profile: 1, collecting: 2, summarizing: 3 };
 const browserErrors = {
   private: "비공개 계정이라 게시물과 릴스 지표를 볼 수 없어요.",
   restricted:
@@ -149,11 +168,15 @@ function browserLookupEnabled() {
     : configured === "true";
 }
 
-async function resolveDiscovery(username: string): Promise<DiscoveryResponse> {
+async function resolveDiscovery(
+  username: string,
+  onProgress: DiscoveryProgressListener,
+  extended: boolean,
+): Promise<DiscoveryResponse> {
   let apiUnavailable = false;
   let browserError: string | null = null;
   try {
-    const profile = await discoverThroughApi(username);
+    const profile = await discoverThroughApi(username, onProgress);
     if (profile) return { ok: true, result: profile };
   } catch {
     apiUnavailable = true;
@@ -163,7 +186,11 @@ async function resolveDiscovery(username: string): Promise<DiscoveryResponse> {
       const { getSignedInDiscoveryConfig, runSignedInDiscovery } =
         await import("./discovery-sandbox.server");
       if (getSignedInDiscoveryConfig()) {
-        const outcome = await runSignedInDiscovery("lookup", username);
+        const outcome = await runSignedInDiscovery(
+          "lookup",
+          username,
+          extended ? onProgress : undefined,
+        );
         if (outcome && "result" in outcome)
           return { ok: true, result: outcome.result };
         if (outcome && "outcome" in outcome && outcome.outcome === "private") {
@@ -179,7 +206,10 @@ async function resolveDiscovery(username: string): Promise<DiscoveryResponse> {
         const { discoverThroughBrowser, InstagramPageUnavailable } =
           await import("./discovery-browser.server");
         try {
-          return { ok: true, result: await discoverThroughBrowser(username) };
+          return {
+            ok: true,
+            result: await discoverThroughBrowser(username, onProgress),
+          };
         } catch (error) {
           if (!(error instanceof InstagramPageUnavailable)) throw error;
           if (error.status === "private") {
@@ -201,7 +231,10 @@ async function resolveDiscovery(username: string): Promise<DiscoveryResponse> {
     const { discoverPublishedLensProfile } =
       await import("./discovery-lens.server");
     const published = await discoverPublishedLensProfile(username);
-    if (published) return { ok: true, result: published };
+    if (published) {
+      onProgress({ stage: "profile" });
+      return { ok: true, result: published };
+    }
   } catch (error) {
     console.error(
       "Public creator lookup failed",
@@ -223,9 +256,21 @@ async function resolveDiscovery(username: string): Promise<DiscoveryResponse> {
 
 export function discoverInstagram(
   username: string,
+  onProgress?: DiscoveryProgressListener,
 ): Promise<DiscoveryResponse> {
   const existing = pending.get(username);
-  if (existing) return existing;
+  if (existing) {
+    if (!onProgress) return existing.result;
+    if (existing.latest) {
+      try {
+        onProgress(existing.latest);
+      } catch {
+        /* Closed reader. */
+      }
+    }
+    existing.listeners.add(onProgress);
+    return existing.result.finally(() => existing.listeners.delete(onProgress));
+  }
   if (pending.size >= (browserLookupEnabled() ? 1 : 2)) {
     return Promise.resolve({
       ok: false,
@@ -233,9 +278,48 @@ export function discoverInstagram(
       error: "다른 조회가 진행 중이에요. 잠시 후 다시 시도해 주세요.",
     });
   }
-  const result = resolveDiscovery(username).finally(() =>
-    pending.delete(username),
+  const listeners = new Set<DiscoveryProgressListener>(
+    onProgress ? [onProgress] : [],
   );
-  pending.set(username, result);
-  return result;
+  const search: PendingSearch = {
+    listeners,
+    result: Promise.resolve()
+      .then(async () => {
+        const publish: DiscoveryProgressListener = (progress) => {
+          const latest = search.latest;
+          if (latest && stageOrder[progress.stage] < stageOrder[latest.stage])
+            return;
+          if (
+            latest &&
+            latest.stage === progress.stage &&
+            latest.found === progress.found &&
+            latest.measured === progress.measured &&
+            latest.total === progress.total &&
+            latest.retrying === progress.retrying
+          )
+            return;
+          search.latest = progress;
+          for (const listener of search.listeners) {
+            try {
+              listener(progress);
+            } catch {
+              /* A closed reader does not break the shared lookup. */
+            }
+          }
+        };
+        publish({ stage: "connecting" });
+        const response = await resolveDiscovery(
+          username,
+          publish,
+          Boolean(onProgress),
+        );
+        if (response.ok && search.latest?.stage !== "summarizing") {
+          publish({ stage: "summarizing" });
+        }
+        return response;
+      })
+      .finally(() => pending.delete(username)),
+  };
+  pending.set(username, search);
+  return search.result;
 }

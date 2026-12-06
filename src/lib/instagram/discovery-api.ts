@@ -9,6 +9,10 @@ import {
 
 const budget = new Map<string, number>();
 let lastMinute = 0;
+const inputSchema = z.object({
+  username: z.string().max(DISCOVERY_QUERY_LENGTH),
+});
+const requestSchema = inputSchema.strict();
 
 function allowSearch(request: Request): boolean {
   const minute = Math.floor(Date.now() / 60_000);
@@ -26,19 +30,47 @@ function allowSearch(request: Request): boolean {
   return true;
 }
 
-export const searchInstagram = createServerFn({ method: "POST" })
-  .validator(z.object({ username: z.string().max(DISCOVERY_QUERY_LENGTH) }))
-  .handler(async ({ data }): Promise<DiscoveryResponse> => {
-    setResponseHeader("Cache-Control", "no-store");
-    const username = normalizeInstagramHandle(data.username);
-    if (!username)
-      return { ok: false, error: "Instagram 아이디를 입력해 주세요." };
-    if (!allowSearch(getRequest()))
-      return {
+export function prepareDiscoverySearch(
+  request: Request,
+  input: unknown,
+):
+  | { ok: true; username: string }
+  | {
+      ok: false;
+      status: 400 | 429;
+      response: Extract<DiscoveryResponse, { ok: false }>;
+    } {
+  const parsed = requestSchema.safeParse(input);
+  const username = parsed.success
+    ? normalizeInstagramHandle(parsed.data.username)
+    : null;
+  if (!username) {
+    return {
+      ok: false,
+      status: 400,
+      response: { ok: false, error: "Instagram 아이디를 입력해 주세요." },
+    };
+  }
+  if (!allowSearch(request)) {
+    return {
+      ok: false,
+      status: 429,
+      response: {
         ok: false,
         username,
         error: "조회 요청이 많아요. 잠시 후 다시 시도해 주세요.",
-      };
+      },
+    };
+  }
+  return { ok: true, username };
+}
+
+export const searchInstagram = createServerFn({ method: "POST" })
+  .validator(inputSchema)
+  .handler(async ({ data }): Promise<DiscoveryResponse> => {
+    setResponseHeader("Cache-Control", "no-store");
+    const entry = prepareDiscoverySearch(getRequest(), data);
+    if (!entry.ok) return entry.response;
     const { discoverInstagram } = await import("./discovery.server");
-    return discoverInstagram(username);
+    return discoverInstagram(entry.username);
   });

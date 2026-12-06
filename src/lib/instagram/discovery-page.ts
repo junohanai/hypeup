@@ -5,6 +5,7 @@ import {
   readLabeledCount,
   readUiCount,
   type DiscoveryItem,
+  type DiscoveryProgressListener,
   type DiscoveryResult,
 } from "./discovery.ts";
 
@@ -14,7 +15,9 @@ const mediaPath = /^\/(?:[a-z0-9_.]+\/)?(p|reel)\/([\w-]+)\/?$/i;
 const gridLinks = "main a[href], article a[href]";
 const mediaLinks =
   'main a[href*="/p/"], main a[href*="/reel/"], article a[href*="/p/"], article a[href*="/reel/"]';
-const gridSettleMs = 650;
+const gridSettleMs = 750;
+const hoverSettleMs = 280;
+const maxTileAttempts = 2;
 const noPosts = /no posts yet|게시물 없음|게시물이 없습니다/i;
 const noReels = /no reels yet|아직 릴스가 없|릴스가 없습니다/i;
 const publicLimit = /log in to (see|view|load) more|더 보려면 로그인/i;
@@ -214,64 +217,137 @@ export async function verifyDiscoveryAccount(
   }
 }
 
-async function readVisibleMetrics(anchor: Locator, deadline: number) {
+async function readVisibleMetrics(
+  anchor: Locator,
+  deadline: number,
+  allowBareReelViews = false,
+) {
   const entries = await anchor.evaluate(
-    (node) => {
+    (node, metricPatterns) => {
       const anchor = node as HTMLElement;
-      const parent = anchor.parentElement;
-      // Some grids place the hover overlay next to the link in the same tile.
-      const tile =
-        parent &&
-        parent.querySelectorAll('a[href*="/p/"], a[href*="/reel/"]').length ===
-          1
-          ? parent
-          : anchor;
-      const isVisible = (element: Element) => {
+      const tile = (() => {
+        // The visible overlay can be a sibling of the anchor or its wrapper.
+        let shell = anchor;
+        for (let depth = 0; depth < 2; depth++) {
+          const parent = shell.parentElement;
+          if (
+            !parent ||
+            parent.matches("main, article, section") ||
+            parent.querySelectorAll('a[href*="/p/"], a[href*="/reel/"]')
+              .length !== 1
+          )
+            break;
+          shell = parent;
+        }
+        return shell;
+      })();
+      const isPainted = (element: Element) => {
         for (let el: Element | null = element; el; el = el.parentElement) {
           const style = getComputedStyle(el);
           if (
             style.display === "none" ||
             style.visibility === "hidden" ||
-            style.opacity === "0"
+            style.visibility === "collapse" ||
+            Number(style.opacity) === 0 ||
+            style.contentVisibility === "hidden" ||
+            style.clipPath === "inset(50%)"
           )
             return false;
-          if (el === tile) break;
         }
-        return element.getBoundingClientRect().width > 0;
+        return true;
       };
-      const labels = [
+      const rectVisible = (rect: DOMRect) =>
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.bottom > 0 &&
+        rect.top < innerHeight &&
+        rect.right > 0 &&
+        rect.left < innerWidth;
+      const isVisible = (element: Element) =>
+        isPainted(element) && rectVisible(element.getBoundingClientRect());
+      const visibleText = (element: HTMLElement) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        const chunks: string[] = [];
+        for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+          const parent = text.parentElement;
+          const value = text.textContent?.trim();
+          if (!parent || !value || !isPainted(parent)) continue;
+          range.selectNodeContents(text);
+          if (rectVisible(range.getBoundingClientRect())) chunks.push(value);
+        }
+        return chunks.join(" ");
+      };
+      const patterns = metricPatterns.map(
+        (pattern) => new RegExp(pattern, "i"),
+      );
+      const atoms = [
         ...tile.querySelectorAll("[aria-label], [title], svg title"),
-      ]
-        .filter(isVisible)
-        .map((el) => ({
-          label:
-            el.getAttribute("aria-label") ??
-            el.getAttribute("title") ??
-            el.textContent ??
-            "",
-          text: el.parentElement?.innerText?.trim() ?? "",
-          adjacentText:
-            el.parentElement?.nextElementSibling instanceof HTMLElement &&
-            isVisible(el.parentElement.nextElementSibling)
-              ? el.parentElement.nextElementSibling.innerText.trim()
-              : "",
-        }));
-      const rows = Array.from(tile.querySelectorAll("ul"))
+      ].flatMap((e) => {
+        // An SVG title has no layout rect of its own. Its rendered icon does.
+        const element = e.matches("svg title") ? e.closest("svg") : e;
+        const label =
+          e.getAttribute("aria-label") ??
+          e.getAttribute("title") ??
+          e.textContent ??
+          "";
+        const metric = patterns.findIndex((pattern) => pattern.test(label));
+        return element && metric !== -1 && isVisible(element)
+          ? [{ element, label, metric }]
+          : [];
+      });
+      const labels = atoms.map(({ element, label, metric }) => {
+        const candidates = new Set<string>();
+        const sample = (other: Element | null) => {
+          if (
+            !(other instanceof HTMLElement) ||
+            !isVisible(other) ||
+            atoms.some(
+              (atom) => atom.metric !== metric && other.contains(atom.element),
+            )
+          )
+            return;
+          const value = visibleText(other);
+          if (value) candidates.add(value);
+        };
+        for (
+          let node: Element | null = element, depth = 0;
+          node && node !== tile && depth < 4;
+          node = node.parentElement, depth++
+        ) {
+          sample(node);
+          // A wrapper for another metric is not a sibling count.
+          if (
+            !atoms.some(
+              (atom) =>
+                atom.element !== element &&
+                node!.contains(atom.element) &&
+                atom.metric !== metric,
+            )
+          )
+            sample(node.nextElementSibling);
+        }
+        return { label, candidates: [...candidates] };
+      });
+      const rows = Array.from(tile.querySelectorAll('ul, [role="list"]'))
         .filter(isVisible)
         .map((el) =>
           Array.from(el.children).map((row) =>
-            (row as HTMLElement).innerText.trim(),
+            row instanceof HTMLElement && isVisible(row)
+              ? visibleText(row)
+              : "",
           ),
         );
       const image = anchor.querySelector<HTMLImageElement>("img");
       return {
         labels,
         rows,
-        text: tile.innerText,
+        text: visibleText(tile),
+        hovered: tile.matches(":hover"),
         image: image?.currentSrc || image?.src,
       };
     },
-    undefined,
+    Object.values(metricLabels).map((pattern) => pattern.source),
     { timeout: timeLeft(deadline, 500) },
   );
   const read = (label: RegExp) => {
@@ -279,8 +355,10 @@ async function readVisibleMetrics(anchor: Locator, deadline: number) {
       const labeledValue = readLabeledCount(atom.label, label);
       if (labeledValue !== null) return labeledValue;
       if (label.test(atom.label)) {
-        const value = readUiCount(atom.text) ?? readUiCount(atom.adjacentText);
-        if (value !== null) return value;
+        for (const candidate of atom.candidates) {
+          const value = readUiCount(candidate);
+          if (value !== null) return value;
+        }
       }
     }
     return readLabeledCount(entries.text, label);
@@ -294,7 +372,11 @@ async function readVisibleMetrics(anchor: Locator, deadline: number) {
     imageUrl: instagramImageUrl(entries.image),
     likes: read(metricLabels.likes) ?? readUiCount(pair?.[0]),
     comments: read(metricLabels.comments) ?? readUiCount(pair?.[1]),
-    views: read(metricLabels.views),
+    views:
+      read(metricLabels.views) ??
+      (allowBareReelViews && !entries.hovered && entries.labels.length === 0
+        ? readUiCount(entries.text)
+        : null),
   };
 }
 
@@ -331,15 +413,117 @@ async function scanGrid(page: Page) {
           },
         ];
       });
-      const height = document.scrollingElement?.scrollHeight ?? 0;
+      const scroll = document.scrollingElement;
+      const height = scroll?.scrollHeight ?? 0;
       return {
         links,
         height,
-        atBottom: window.scrollY + innerHeight >= height - 2,
+        atBottom:
+          (scroll?.scrollTop ?? window.scrollY) + innerHeight >= height - 2,
       };
     },
     { selector: gridLinks, pattern: mediaPath.source },
   );
+}
+
+type VisibleMetrics = Awaited<ReturnType<typeof readVisibleMetrics>>;
+
+function hasMetric(item: DiscoveryItem) {
+  return item.likes !== null || item.comments !== null || item.views !== null;
+}
+
+function needsMetrics(item: DiscoveryItem) {
+  return (
+    item.likes === null ||
+    item.comments === null ||
+    (item.kind === "reel" && item.views === null)
+  );
+}
+
+function fillVisibleMetrics(item: DiscoveryItem, metrics: VisibleMetrics) {
+  const previous = [item.likes, item.comments, item.views];
+  item.imageUrl = metrics.imageUrl ?? item.imageUrl;
+  item.likes ??= metrics.likes;
+  item.comments ??= metrics.comments;
+  if (item.kind === "reel") item.views ??= metrics.views;
+  return (
+    previous[0] !== item.likes ||
+    previous[1] !== item.comments ||
+    previous[2] !== item.views
+  );
+}
+
+async function readTile(
+  page: Page,
+  anchor: Locator,
+  item: DiscoveryItem,
+  deadline: number,
+  isReels: boolean,
+  retry: boolean,
+) {
+  const before = await readVisibleMetrics(anchor, deadline, isReels).catch(
+    () => null,
+  );
+  if (before) fillVisibleMetrics(item, before);
+  if (!needsMetrics(item) || Date.now() >= deadline) return;
+
+  // Hover at the actual hit-tested viewport point. Locator.hover can scroll a
+  // partially visible tile into place, invalidating the current viewport scan.
+  const point = await anchor
+    .evaluate(
+      (el) => {
+        const rect = el.getBoundingClientRect();
+        const left = Math.max(0, rect.left);
+        const top = Math.max(0, rect.top);
+        const right = Math.min(innerWidth, rect.right);
+        const bottom = Math.min(innerHeight, rect.bottom);
+        if (right <= left || bottom <= top) return null;
+        const x = (left + right) / 2;
+        const y = (top + bottom) / 2;
+        return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+      },
+      undefined,
+      { timeout: timeLeft(deadline, 300) },
+    )
+    .catch(() => null);
+  if (!point) return;
+  if (retry) {
+    // A pointer left on a tile after scrolling may not have fired a new enter.
+    await page.mouse.move(0, 0).catch(() => undefined);
+  }
+  const moved = await page.mouse.move(point.x, point.y).then(
+    () => true,
+    () => false,
+  );
+  if (!moved) return;
+
+  let until = Math.min(deadline, Date.now() + hoverSettleMs);
+  while (Date.now() < deadline) {
+    // Read once more at the end of the wait. A CSS transition can paint
+    // between the preceding poll and the deadline on the next frame.
+    const metrics = await readVisibleMetrics(
+      anchor,
+      Math.min(deadline, until + 80),
+    ).catch(() => null);
+    if (!metrics) return;
+    const gainedMetric = fillVisibleMetrics(item, metrics);
+    if (!needsMetrics(item)) return;
+    // Values usually arrive as one overlay. Give a late companion field a
+    // short chance without waiting the full budget on a hidden field.
+    if (gainedMetric) until = Math.min(until, Date.now() + 70);
+    const time = until - Date.now();
+    if (time <= 0) return;
+    await page.waitForTimeout(Math.min(45, time));
+  }
+}
+
+type GridState = {
+  items: Map<string, DiscoveryItem>;
+  attempts: Map<string, number>;
+};
+
+function gridState(): GridState {
+  return { items: new Map(), attempts: new Map() };
 }
 
 async function readGrid(
@@ -348,18 +532,23 @@ async function readGrid(
   isReels: boolean,
   deadline: number,
   stopOnRestriction = false,
+  state = gridState(),
+  onItem?: (item: DiscoveryItem) => void,
+  resumed = false,
 ) {
-  const items = new Map<string, DiscoveryItem>();
-  const inspected = new Set<string>();
+  const { items, attempts } = state;
   let settled = 0;
   let empty = false;
   const emptyNotice = isReels ? noReels : noPosts;
-  await page
-    .locator(mediaLinks)
-    .or(page.getByText(emptyNotice))
-    .first()
-    .waitFor({ state: "attached", timeout: timeLeft(deadline, 4_000) })
-    .catch(() => undefined);
+  await page.bringToFront();
+  if (!resumed) {
+    await page
+      .locator(mediaLinks)
+      .or(page.getByText(emptyNotice))
+      .first()
+      .waitFor({ state: "attached", timeout: timeLeft(deadline, 4_000) })
+      .catch(() => undefined);
+  }
 
   while (Date.now() < deadline) {
     let text: string;
@@ -376,59 +565,85 @@ async function readGrid(
       ) {
         throw error;
       }
-      break;
+      return {
+        items: [...items.values()],
+        complete: false,
+        empty,
+        canResume: false,
+      };
     }
     empty = emptyNotice.test(text);
     const grid = await scanGrid(page);
     for (const link of grid.links) {
       const existing = items.get(link.id);
-      const reel = isReels || link.kind === "reel" || existing?.kind === "reel";
-      items.set(link.id, {
+      if (existing) continue;
+      const reel = isReels || link.kind === "reel";
+      const item: DiscoveryItem = {
         id: link.id,
         kind: reel ? "reel" : "post",
         url: `${instagram}/${reel ? "reel" : "p"}/${link.id}/`,
-        imageUrl: existing?.imageUrl ?? instagramImageUrl(link.image),
-        likes: existing?.likes ?? null,
-        comments: existing?.comments ?? null,
-        views: existing?.views ?? null,
-      });
+        imageUrl: instagramImageUrl(link.image),
+        likes: null,
+        comments: null,
+        views: null,
+      };
+      items.set(link.id, item);
+      onItem?.(item);
     }
+    // Work through newly visible tiles before retrying partly measured ones.
+    const retries: typeof grid.links = [];
     for (const link of grid.links) {
       if (Date.now() >= deadline) break;
-      if (!link.visible || inspected.has(link.id)) continue;
+      if (!link.visible) continue;
+      const item = items.get(link.id)!;
+      const count = attempts.get(link.id) ?? 0;
+      if (!needsMetrics(item) || count >= maxTileAttempts) continue;
+      if (count) {
+        retries.push(link);
+        continue;
+      }
+      attempts.set(link.id, 1);
       const anchor = page
         .locator(`a[href=${JSON.stringify(link.href)}]:visible`)
         .first();
-      const before = await readVisibleMetrics(anchor, deadline).catch(
-        () => null,
-      );
-      const after =
-        Date.now() < deadline
-          ? await anchor.hover({ timeout: timeLeft(deadline, 500) }).then(
-              () => readVisibleMetrics(anchor, deadline).catch(() => null),
-              () => null,
-            )
-          : null;
-      const item = items.get(link.id)!;
-      if (before || after) inspected.add(link.id);
-      item.imageUrl = after?.imageUrl ?? before?.imageUrl ?? item.imageUrl;
-      item.likes = after?.likes ?? before?.likes ?? item.likes;
-      item.comments = after?.comments ?? before?.comments ?? item.comments;
-      if (item.kind === "reel")
-        item.views = after?.views ?? before?.views ?? item.views;
+      await readTile(page, anchor, item, deadline, isReels, false);
+      onItem?.(item);
     }
-    if (Date.now() >= deadline || publicLimit.test(text)) break;
+    for (const link of retries) {
+      if (Date.now() >= deadline) break;
+      const item = items.get(link.id)!;
+      if (
+        !needsMetrics(item) ||
+        (attempts.get(link.id) ?? 0) >= maxTileAttempts
+      )
+        continue;
+      attempts.set(link.id, maxTileAttempts);
+      const anchor = page
+        .locator(`a[href=${JSON.stringify(link.href)}]:visible`)
+        .first();
+      await readTile(page, anchor, item, deadline, isReels, true);
+      onItem?.(item);
+    }
+    if (publicLimit.test(text))
+      return {
+        items: [...items.values()],
+        complete: false,
+        empty,
+        canResume: false,
+      };
+    if (Date.now() >= deadline) break;
     if (settled >= 2 && grid.atBottom) {
       return {
         items: [...items.values()],
-        complete: inspected.size === items.size,
+        complete: [...items.values()].every(hasMetric),
         empty,
+        canResume: false,
       };
     }
 
     await page.evaluate(() =>
       window.scrollBy({
-        top: Math.max(1, Math.floor(innerHeight * 0.8)),
+        top: Math.max(1, Math.floor(innerHeight * 0.82)),
         behavior: "instant",
       }),
     );
@@ -474,45 +689,132 @@ async function readGrid(
       );
     settled = changed ? 0 : settled + 1;
   }
-  return { items: [...items.values()], complete: false, empty };
+  return {
+    items: [...items.values()],
+    complete: false,
+    empty,
+    canResume: true,
+  };
+}
+
+async function settle<T>(
+  run: () => Promise<T>,
+): Promise<PromiseSettledResult<T>> {
+  try {
+    return { status: "fulfilled", value: await run() };
+  } catch (reason) {
+    return { status: "rejected", reason };
+  }
+}
+
+function enforceAccess(
+  result: PromiseSettledResult<unknown>,
+  stopOnRestriction: boolean,
+) {
+  if (
+    result.status === "rejected" &&
+    result.reason instanceof InstagramPageUnavailable &&
+    (result.reason.status === "private" ||
+      (stopOnRestriction && result.reason.status === "restricted"))
+  )
+    throw result.reason;
 }
 
 export async function readPublicInstagramPages(
   context: BrowserContext,
   username: string,
-  options?: { stopOnRestriction: boolean },
+  options?: {
+    stopOnRestriction?: boolean;
+    onProgress?: DiscoveryProgressListener;
+    scanBudgetMs?: number;
+  },
 ): Promise<DiscoveryResult> {
   const base = instagramProfileUrl(username);
-  const deadline = Date.now() + 18_000;
-  const [profilePage, reelsPage] = await Promise.all([
-    context.newPage(),
-    context.newPage(),
-  ]);
+  const deadline = Date.now() + (options?.scanBudgetMs ?? 18_000);
+  const stopOnRestriction = options?.stopOnRestriction ?? false;
+  const onProgress = options?.onProgress;
+  onProgress?.({ stage: "profile" });
+  const profilePage = await context.newPage();
   await openPublicPage(profilePage, base, deadline);
   const initial = await readProfile(profilePage);
-  const reelsUrl = `${base}reels/`;
-  const [profile, reels] = await Promise.allSettled([
-    readGrid(profilePage, base, false, deadline, options?.stopOnRestriction),
-    openPublicPage(reelsPage, reelsUrl, deadline).then(() =>
-      readGrid(reelsPage, reelsUrl, true, deadline, options?.stopOnRestriction),
+  const found = new Set<string>();
+  const measured = new Set<string>();
+  onProgress?.({
+    stage: "collecting",
+    found: 0,
+    measured: 0,
+    total: initial.mediaCount,
+  });
+  const onItem = onProgress
+    ? (item: DiscoveryItem) => {
+        const changed =
+          !found.has(item.id) || (hasMetric(item) && !measured.has(item.id));
+        found.add(item.id);
+        if (hasMetric(item)) measured.add(item.id);
+        if (changed)
+          onProgress({
+            stage: "collecting",
+            found: found.size,
+            measured: measured.size,
+            total: initial.mediaCount,
+          });
+      }
+    : undefined;
+
+  // One active tab owns mouse input at a time. Save some of the shared
+  // deadline for the separate Reels grid so a large Posts grid cannot starve it.
+  const profileState = gridState();
+  const reservedForReels = Math.min(
+    17_000,
+    Math.floor(Math.max(0, deadline - Date.now()) * 0.37),
+  );
+  let profile = await settle(() =>
+    readGrid(
+      profilePage,
+      base,
+      false,
+      deadline - reservedForReels,
+      stopOnRestriction,
+      profileState,
+      onItem,
     ),
-  ]);
-  if (options?.stopOnRestriction) {
-    for (const outcome of [profile, reels]) {
-      if (
-        outcome.status === "rejected" &&
-        outcome.reason instanceof InstagramPageUnavailable &&
-        outcome.reason.status === "restricted"
-      )
-        throw outcome.reason;
-    }
-  }
+  );
+  enforceAccess(profile, stopOnRestriction);
+  const reelsUrl = `${base}reels/`;
+  const reels = await settle(async () => {
+    const reelsPage = await context.newPage();
+    await openPublicPage(reelsPage, reelsUrl, deadline);
+    return readGrid(
+      reelsPage,
+      reelsUrl,
+      true,
+      deadline,
+      stopOnRestriction,
+      gridState(),
+      onItem,
+    );
+  });
+  enforceAccess(reels, stopOnRestriction);
   if (
-    profile.status === "rejected" &&
-    profile.reason instanceof InstagramPageUnavailable &&
-    profile.reason.status === "private"
-  )
-    throw profile.reason;
+    Date.now() + 1_000 < deadline &&
+    profile.status === "fulfilled" &&
+    profile.value.canResume
+  ) {
+    const continuation = await settle(() =>
+      readGrid(
+        profilePage,
+        base,
+        false,
+        deadline,
+        stopOnRestriction,
+        profileState,
+        onItem,
+        true,
+      ),
+    );
+    enforceAccess(continuation, stopOnRestriction);
+    if (continuation.status === "fulfilled") profile = continuation;
+  }
   const items = profile.status === "fulfilled" ? profile.value.items : [];
   const reelItems = reels.status === "fulfilled" ? reels.value.items : [];
   const refreshed =
@@ -555,6 +857,12 @@ export async function readPublicInstagramPages(
         profile.value.empty &&
         merged.size === 0
       : merged.size >= counts.mediaCount;
+  onProgress?.({
+    stage: "summarizing",
+    found: merged.size,
+    measured: [...merged.values()].filter(hasMetric).length,
+    total: counts.mediaCount,
+  });
   return {
     source: "browser",
     username,

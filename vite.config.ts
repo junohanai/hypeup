@@ -222,7 +222,9 @@ export default defineConfig(({ command, isPreview }) => ({
             // The executable is resolved next to the package and unpacked
             // into the function's temporary directory on first use.
             traceDeps: ["@sparticuz/chromium*"],
-            vercel: { functions: { maxDuration: 60 } },
+            // TanStack's Explorer handler runs in Nitro's shared function.
+            // Leave room for an API attempt followed by the streamed scan.
+            vercel: { functions: { maxDuration: 120 } },
             routeRules: Object.fromEntries(
               Array.from(pwaAssets, ([path, to]) => [path, { redirect: { to, status: 307 } }]),
             ),

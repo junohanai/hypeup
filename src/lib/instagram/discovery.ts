@@ -29,6 +29,20 @@ export type DiscoveryResponse =
   | { ok: true; result: DiscoveryResult }
   | { ok: false; error: string; username?: string };
 
+export type DiscoveryProgress = {
+  stage: "connecting" | "profile" | "collecting" | "summarizing";
+  found?: number;
+  measured?: number;
+  total?: number | null;
+  retrying?: boolean;
+};
+
+export type DiscoveryStreamEvent =
+  | { type: "progress"; progress: DiscoveryProgress }
+  | { type: "result"; response: DiscoveryResponse };
+
+export type DiscoveryProgressListener = (progress: DiscoveryProgress) => void;
+
 export function normalizeInstagramHandle(value: string): string | null {
   const input = value.trim();
   const profilePath =

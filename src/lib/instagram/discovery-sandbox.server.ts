@@ -2,7 +2,15 @@ import { randomUUID } from "node:crypto";
 import workerSources from "virtual:lens-discovery-worker";
 import { z } from "zod";
 import { env } from "@/lib/env.server";
-import { instagramImageUrl, normalizeInstagramHandle } from "./discovery";
+import {
+  instagramImageUrl,
+  normalizeInstagramHandle,
+  type DiscoveryProgressListener,
+} from "./discovery";
+import {
+  discoveryProgressSink,
+  parseDiscoveryWorkerResult,
+} from "./discovery-progress.server";
 import {
   acquireDiscoveryWorker,
   finishDiscoveryWorker,
@@ -109,6 +117,7 @@ export async function getSignedInDiscoveryStatus(): Promise<DiscoveryAdminStatus
 export async function runSignedInDiscovery(
   job: "probe" | "lookup",
   username?: string,
+  onProgress?: DiscoveryProgressListener,
 ) {
   const config = getSignedInDiscoveryConfig();
   if (
@@ -118,15 +127,19 @@ export async function runSignedInDiscovery(
     return null;
   const leaseId = randomUUID();
   const started = Date.now();
+  const streaming = job === "lookup" && Boolean(onProgress);
+  const totalBudgetMs = streaming ? 81_000 : 37_000;
+  const commandBudgetMs = streaming ? 72_000 : 34_000;
   let acquired = false;
   let response: WorkerResponse = { state: "offline" };
   try {
     if (
-      (await acquireDiscoveryWorker(config.name, leaseId, job)) !== "acquired"
+      (await acquireDiscoveryWorker(config.name, leaseId, job, streaming)) !==
+      "acquired"
     )
       return null;
     acquired = true;
-    const signal = AbortSignal.timeout(37_000);
+    const signal = AbortSignal.timeout(totalBudgetMs);
     const { Sandbox } = await import("@vercel/sandbox");
     const worker = await Sandbox.get({
       name: config.name,
@@ -145,13 +158,24 @@ export async function runSignedInDiscovery(
         job,
         config.viewer,
         username ?? "",
+        ...(streaming ? ["stream"] : []),
       ],
       cwd: base,
-      timeoutMs: Math.max(1, Math.min(34_000, 36_000 - (Date.now() - started))),
+      stdout:
+        streaming && onProgress ? discoveryProgressSink(onProgress) : undefined,
+      timeoutMs: Math.max(
+        1,
+        Math.min(
+          commandBudgetMs,
+          totalBudgetMs - 1_000 - (Date.now() - started),
+        ),
+      ),
       signal,
     });
     if (command.exitCode !== 0) return response;
-    const outcome = responseSchema.parse(JSON.parse(await command.stdout()));
+    const outcome = responseSchema.parse(
+      parseDiscoveryWorkerResult(await command.stdout()),
+    );
     if ("result" in outcome && outcome.result.username !== username)
       return response;
     response = outcome;

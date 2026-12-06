@@ -50,20 +50,22 @@ export async function acquireDiscoveryWorker(
   workerKey: string,
   leaseId: string,
   job: "lookup" | "probe",
+  streaming = false,
 ): Promise<"acquired" | "busy" | "blocked"> {
   const sql = await getSql();
   const probe = job === "probe";
+  const leaseSeconds = job === "lookup" && streaming ? 110 : 65;
   const [acquired] = await sql.query<{ worker_key: string }>(
     `insert into hypeup_discovery_worker as worker (worker_key, lease_id, lease_expires_at)
-     select $1, $2, clock_timestamp() + interval '65 seconds'
+     select $1, $2, clock_timestamp() + $4::int * interval '1 second'
      where $3::boolean or exists (select 1 from hypeup_discovery_worker where worker_key = $1)
      on conflict (worker_key) do update
-       set lease_id = excluded.lease_id, lease_expires_at = clock_timestamp() + interval '65 seconds'
+       set lease_id = excluded.lease_id, lease_expires_at = excluded.lease_expires_at
      where (worker.lease_expires_at is null or worker.lease_expires_at <= now())
        and (case when $3 then worker.state <> 'restricted' or worker.next_start_at <= now()
             else worker.state = 'ready' and worker.next_start_at <= now() end)
      returning worker_key`,
-    [workerKey, leaseId, probe],
+    [workerKey, leaseId, probe, leaseSeconds],
   );
   if (acquired) return "acquired";
 
