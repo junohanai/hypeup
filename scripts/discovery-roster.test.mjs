@@ -397,7 +397,7 @@ test("the discovery roster fences leases, deduplicates sources, and protects its
       username: candidate.username,
       name: "Fixture profile",
       avatarUrl: null,
-      followers: 100,
+      followers: 5_000,
       following: 5,
       mediaCount: 1,
       items: [item],
@@ -491,7 +491,7 @@ test("the discovery roster fences leases, deduplicates sources, and protects its
         name: "Fixture profile",
         avatarUrl: null,
         coverUrl: item.imageUrl,
-        followers: 100,
+        followers: 5_000,
       },
     ]);
 

@@ -3,7 +3,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
-test("Explorer serves slim recent cards and cache-only creator and comparison reads", async () => {
+test("Explorer pages through 5K+ recent cards without changing cache-only creator and comparison reads", async () => {
   for (const key of [
     "DATABASE_URL",
     "SUPABASE_DB_URL",
@@ -84,7 +84,7 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
       source: "browser",
       name: "Gallery fixture",
       avatarUrl: avatar,
-      followers: 804,
+      followers: 8_040,
       following: null,
       mediaCount: 0,
       items: [],
@@ -95,6 +95,7 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
     const eligible = resultFor(handles[0], {
       source: "api",
       name: "  First creator  ",
+      followers: 5_000,
       mediaCount: 7,
       items: [
         "https://x.cdninstagram.com.evil.invalid/not-a-cover.jpg",
@@ -117,8 +118,9 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
     const withoutPortrait = resultFor(handles[1], {
       name: "   ",
       avatarUrl: "https://example.invalid/not-a-portrait.jpg",
-      followers: -1,
     });
+    const belowThreshold = resultFor("below_threshold", { followers: 4_999 });
+    const hiddenAtCursor = "fixture_11_hidden";
     const insert = (result, minuteAge, lease = null) => sql`
       insert into hypeup_discovery_analysis (username, result, analyzed_at, lease_id, lease_expires_at)
       values (${result.username}, ${JSON.stringify(result)}::jsonb,
@@ -127,12 +129,31 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
       returning analyzed_at`;
     const [saved] = await insert(eligible, 0, "fixture-private-lease-id");
     const [second] = await insert(withoutPortrait, 1);
+    const [savedBelow] = await insert(belowThreshold, 0);
     for (const [index, handle] of handles.entries()) {
-      if (index >= 2) await insert(resultFor(handle), index);
+      if (index < 2) continue;
+      await insert(
+        resultFor(handle, index === 11 ? { followers: 5_000 } : {}),
+        index,
+      );
     }
+    // Ineligible rows must not consume slots, including rows more recent than
+    // the visible page and a tied key between the anchor and the next card.
+    for (const [username, followers, minuteAge] of [
+      ["unknown_count", null, 1],
+      ["missing_count", undefined, 2],
+      ["zero_count", 0, 3],
+      ["negative_count", -1, 4],
+      ["fractional_count", 5_000.25, 5],
+      ["string_count", "6200", 6],
+      ["malformed_count", "not a count", 7],
+      ["oversize_count", Number.MAX_SAFE_INTEGER + 1, 8],
+      [hiddenAtCursor, 3_000, 11],
+    ])
+      await insert(resultFor(username, { followers }), minuteAge);
     await sql`update hypeup_discovery_analysis
       set analyzed_at = date_trunc('second', now()) - interval '11 minutes' + interval '123456 microseconds'
-      where username in (${handles[11]}, ${handles[12]})`;
+      where username in (${handles[11]}, ${hiddenAtCursor}, ${handles[12]})`;
     await insert(resultFor("expired_creator"), 1_441);
     await insert(resultFor("lens_fallback", { source: "lens" }), 0);
     await sql`insert into hypeup_discovery_analysis (username, lease_id, lease_expires_at)
@@ -149,6 +170,7 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
       gallery.recent.map(({ username }) => username),
       handles.slice(0, 12),
     );
+    assert.equal(gallery.recent.at(-1).followers, 5_000);
     assert.equal(typeof gallery.nextCursor, "string");
     const nextPage = await getExplorerGallery({
       data: { cursor: gallery.nextCursor },
@@ -169,14 +191,14 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
       name: "First creator",
       avatarUrl: avatar,
       coverUrl: cover,
-      followers: 804,
+      followers: 5_000,
     });
     assert.deepEqual(gallery.recent[1], {
       username: handles[1],
       name: null,
       avatarUrl: null,
       coverUrl: null,
-      followers: null,
+      followers: 8_040,
     });
     assert.deepEqual(
       await getExplorerGallery({
@@ -194,6 +216,18 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
           },
         },
       },
+    );
+    const belowReport = {
+      ok: true,
+      result: belowThreshold,
+      analysis: {
+        analyzedAt: new Date(savedBelow.analyzed_at).toISOString(),
+        cached: true,
+      },
+    };
+    assert.deepEqual(
+      await getExplorerGallery({ data: { creator: "@BELOW_THRESHOLD" } }),
+      { recent: [], nextCursor: null, analysis: belowReport },
     );
     for (const creator of [
       "expired_creator",
@@ -215,7 +249,7 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
         "@FIXTURE_1",
         "expired_creator",
         "fixture_0",
-        "absent_creator",
+        "below_threshold",
       ]),
       [
         {
@@ -247,6 +281,7 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
             cached: true,
           },
         },
+        belowReport,
       ],
     );
     for (const invalid of [

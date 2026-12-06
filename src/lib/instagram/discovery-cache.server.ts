@@ -10,6 +10,7 @@ import type {
   DiscoveryGallery,
   DiscoveryRecentCreator,
 } from "./discovery-gallery";
+import { DISCOVERY_ROSTER_MIN_FOLLOWERS } from "./discovery-roster-types";
 
 const MAX_RESULT_BYTES = 1_048_576;
 const MAX_ITEMS = 1_500;
@@ -213,16 +214,18 @@ export async function listRecentDiscoveryCreators(
          then recent.result->>'avatarUrl'
        end as "avatarUrl",
        thumbnail.url as "coverUrl",
-       case when jsonb_typeof(recent.result->'followers') = 'number' then
-         case when (recent.result->>'followers')::numeric between 0 and 9007199254740991
-           and mod((recent.result->>'followers')::numeric, 1) = 0
-           then (recent.result->>'followers')::bigint
-         end
-       end as followers
+       recent.followers::bigint as followers
      from (
-       select username, result, analyzed_at
-       from hypeup_discovery_analysis
+       select username, result, analyzed_at, counts.followers
+       from hypeup_discovery_analysis as analysis
+       cross join lateral (
+         select case when jsonb_typeof(analysis.result->'followers') = 'number'
+           then (analysis.result->>'followers')::numeric
+         end as followers
+       ) as counts
        where analyzed_at > now() - interval '24 hours' and result->>'source' in ('api', 'browser')
+         and counts.followers between $6::numeric and 9007199254740991
+         and mod(counts.followers, 1) = 0
          and ($3::timestamptz is null or analyzed_at < $3::timestamptz
            or (analyzed_at = $3::timestamptz and username > $4::text))
        order by analyzed_at desc nulls last, username
@@ -244,6 +247,7 @@ export async function listRecentDiscoveryCreators(
       cursor?.time ?? null,
       cursor?.username ?? null,
       GALLERY_PAGE_SIZE + 1,
+      DISCOVERY_ROSTER_MIN_FOLLOWERS,
     ],
   );
   const tail =
