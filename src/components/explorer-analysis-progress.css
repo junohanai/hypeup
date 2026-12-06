@@ -1,0 +1,136 @@
+.explorer-analysis-overlay {
+  position: fixed;
+  z-index: 55;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: max(1rem, env(safe-area-inset-top))
+    max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom))
+    max(1rem, env(safe-area-inset-left));
+  background: color-mix(
+    in srgb,
+    var(--explorer-paper, #f6f6f4) 92%,
+    transparent
+  );
+  backdrop-filter: blur(9px);
+  color: var(--explorer-ink, #151515);
+  pointer-events: none;
+}
+
+.explorer-analysis-progress {
+  display: grid;
+  width: min(100%, 19rem);
+  justify-items: center;
+  gap: 0.85rem;
+  text-align: center;
+}
+
+.explorer-analysis-puzzle {
+  display: block;
+  width: clamp(6rem, 25vw, 7.5rem);
+  height: auto;
+  margin-bottom: 0.1rem;
+  overflow: visible;
+}
+
+.explorer-analysis-piece {
+  stroke: var(--explorer-ink, #151515);
+  stroke-width: 1.05;
+  stroke-linejoin: round;
+}
+
+.explorer-analysis-piece-top {
+  fill: var(--explorer-sheet, #fff);
+}
+
+.explorer-analysis-piece-left {
+  fill: color-mix(
+    in srgb,
+    var(--explorer-sheet, #fff) 84%,
+    var(--explorer-ink, #151515)
+  );
+}
+
+.explorer-analysis-piece-right {
+  fill: color-mix(
+    in srgb,
+    var(--explorer-sheet, #fff) 62%,
+    var(--explorer-ink, #151515)
+  );
+}
+
+.explorer-analysis-title {
+  font-size: clamp(1.05rem, 4vw, 1.3rem);
+  font-weight: 730;
+  line-height: 1.3;
+  letter-spacing: -0.045em;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.explorer-analysis-track {
+  width: min(64%, 12rem);
+  height: 3px;
+  margin-top: 0.15rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--explorer-rule, #d6d6d4);
+}
+
+.explorer-analysis-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--explorer-ink, #151515);
+  transform: scaleX(var(--explorer-analysis-fill, 0));
+  transform-origin: left center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .explorer-analysis-progress {
+    animation: explorer-analysis-reveal 180ms ease-out both;
+  }
+
+  .explorer-analysis-piece {
+    animation: explorer-analysis-assemble 2.65s
+      cubic-bezier(0.28, 0.72, 0.32, 1) var(--piece-delay) infinite both;
+  }
+
+  .explorer-analysis-fill {
+    transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@media (max-height: 420px) {
+  .explorer-analysis-progress {
+    gap: 0.6rem;
+  }
+
+  .explorer-analysis-puzzle {
+    width: 5.25rem;
+  }
+}
+
+@keyframes explorer-analysis-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes explorer-analysis-assemble {
+  0%,
+  9%,
+  84%,
+  100% {
+    opacity: 0.72;
+    transform: translate(var(--piece-x), var(--piece-y));
+  }
+
+  30%,
+  64% {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}

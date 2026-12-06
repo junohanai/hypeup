@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+
+test("Explorer serves slim recent cards and cache-only creator links", async () => {
+  for (const key of [
+    "DATABASE_URL",
+    "SUPABASE_DB_URL",
+    "POSTGRES_URL",
+    "POSTGRES_PRISMA_URL",
+  ]) {
+    delete process.env[key];
+  }
+  const server = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    configFile: false,
+    envDir: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: {
+      alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) },
+    },
+    ssr: { noExternal: ["@tanstack/react-start"] },
+    server: { middlewareMode: true, ws: false, watch: null },
+    plugins: [
+      {
+        name: "gallery-server-function-test",
+        enforce: "pre",
+        resolveId(path) {
+          if (path === "@tanstack/react-start") return "\0gallery-start";
+          if (path === "@tanstack/react-start/server") {
+            return "\0gallery-start-server";
+          }
+          if (/\/discovery(?:-(?:browser|sandbox|lens))?\.server$/.test(path)) {
+            return "\0gallery-unexpected-discovery";
+          }
+          return null;
+        },
+        load(path) {
+          if (path === "\0gallery-start") {
+            return `export const createServerFn = ({ method }) => ({
+              validator: (validate) => ({ handler: (handle) => Object.assign(
+                ({ data }) => handle({ data: validate(data) }), { method },
+              ) }),
+            });`;
+          }
+          if (path === "\0gallery-start-server") {
+            return `export const setResponseHeader = (name, value) =>
+              globalThis.__galleryHeaders.set(name, value);`;
+          }
+          if (path === "\0gallery-unexpected-discovery") {
+            return `globalThis.__galleryDiscoveryImports += 1;
+              throw new Error("Gallery cannot invoke a crawl");`;
+          }
+          return null;
+        },
+      },
+    ],
+  });
+  let db;
+  const fetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.__galleryHeaders = new Headers();
+  globalThis.__galleryDiscoveryImports = 0;
+  try {
+    const { dbSource, getSql, getPglite } =
+      await server.ssrLoadModule("/src/lib/db.ts");
+    assert.equal(dbSource, "pglite");
+    db = await getPglite();
+    const sql = await getSql();
+    const { getExplorerGallery } = await server.ssrLoadModule(
+      "/src/lib/instagram/discovery-gallery-api.ts",
+    );
+    assert.equal(getExplorerGallery.method, "GET");
+    const avatar = "https://scontent.fbcdn.net/avatar.jpg";
+    const cover = "https://scontent.cdninstagram.com/first-good.jpg?key=cover";
+    const handles = Array.from({ length: 13 }, (_, i) => `fixture_${i}`);
+    const resultFor = (username, extra = {}) => ({
+      username,
+      source: "browser",
+      name: "Gallery fixture",
+      avatarUrl: avatar,
+      followers: 804,
+      following: null,
+      mediaCount: 0,
+      items: [],
+      reelsUnavailable: false,
+      coverage: "complete",
+      ...extra,
+    });
+    const eligible = resultFor(handles[0], {
+      source: "api",
+      name: "  First creator  ",
+      mediaCount: 7,
+      items: [
+        "https://x.cdninstagram.com.evil.invalid/not-a-cover.jpg",
+        "https://name@scontent.fbcdn.net/not-a-cover.jpg",
+        "http://scontent.fbcdn.net/not-a-cover.jpg",
+        "https://scontent.fbcdn.net/\\@evil.invalid/not-a-cover.jpg",
+        `https://scontent.fbcdn.net/${"x".repeat(4_096)}`,
+        cover,
+        "https://scontent.fbcdn.net/second-good.jpg",
+      ].map((imageUrl, i) => ({
+        id: `fixture-${i}`,
+        imageUrl,
+        kind: "post",
+        url: `https://www.instagram.com/p/fixture-${i}/`,
+        likes: 10,
+        comments: 2,
+        views: null,
+      })),
+    });
+    const withoutPortrait = resultFor(handles[1], {
+      name: "   ",
+      avatarUrl: "https://example.invalid/not-a-portrait.jpg",
+      followers: -1,
+    });
+    const insert = (result, minuteAge, lease = null) => sql`
+      insert into hypeup_discovery_analysis (username, result, analyzed_at, lease_id, lease_expires_at)
+      values (${result.username}, ${JSON.stringify(result)}::jsonb,
+        now() - make_interval(mins => ${minuteAge}), ${lease}::text,
+        case when ${lease}::text is null then null else now() + interval '1 minute' end)
+      returning analyzed_at`;
+    const [saved] = await insert(eligible, 0, "fixture-private-lease-id");
+    await insert(withoutPortrait, 1);
+    for (const [index, handle] of handles.entries()) {
+      if (index >= 2) await insert(resultFor(handle), index);
+    }
+    await insert(resultFor("expired_creator"), 1_441);
+    await insert(resultFor("lens_fallback", { source: "lens" }), 0);
+    await sql`insert into hypeup_discovery_analysis (username, lease_id, lease_expires_at)
+      values ('lease_only', 'do-not-disclose', now() + interval '1 minute')`;
+
+    globalThis.fetch = () => {
+      fetchCalls += 1;
+      throw new Error("Gallery cannot fetch an external resource");
+    };
+
+    const gallery = await getExplorerGallery({ data: {} });
+    assert.equal(gallery.analysis, null);
+    assert.deepEqual(
+      gallery.recent.map(({ username }) => username),
+      handles.slice(0, 12),
+    );
+    assert.deepEqual(gallery.recent[0], {
+      username: handles[0],
+      name: "First creator",
+      avatarUrl: avatar,
+      coverUrl: cover,
+      followers: 804,
+    });
+    assert.deepEqual(gallery.recent[1], {
+      username: handles[1],
+      name: null,
+      avatarUrl: null,
+      coverUrl: null,
+      followers: null,
+    });
+    assert.deepEqual(
+      await getExplorerGallery({
+        data: { creator: " https://www.instagram.com/FIXTURE_0/ " },
+      }),
+      {
+        recent: [],
+        analysis: {
+          ok: true,
+          result: eligible,
+          analysis: {
+            analyzedAt: new Date(saved.analyzed_at).toISOString(),
+            cached: true,
+          },
+        },
+      },
+    );
+    for (const creator of [
+      "expired_creator",
+      "lens_fallback",
+      "lease_only",
+      "not_found",
+      "fixture_0/other",
+      "a".repeat(241),
+    ]) {
+      assert.deepEqual(
+        await getExplorerGallery({ data: { creator } }),
+        gallery,
+      );
+    }
+    assert.equal(globalThis.__galleryDiscoveryImports, 0);
+    assert.equal(fetchCalls, 0);
+    assert.equal(globalThis.__galleryHeaders.get("cache-control"), "no-store");
+  } finally {
+    globalThis.fetch = fetch;
+    delete globalThis.__galleryHeaders;
+    delete globalThis.__galleryDiscoveryImports;
+    await Promise.all([server.close(), db?.close()]);
+  }
+});

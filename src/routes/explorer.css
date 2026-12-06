@@ -55,14 +55,13 @@
   position: relative;
   isolation: isolate;
   display: flex;
-  min-height: 26rem;
+  min-height: clamp(15rem, 28vw, 21rem);
   flex-direction: column;
   justify-content: center;
-  gap: 1.75rem;
-  overflow: hidden;
-  padding: clamp(1.5rem, 5.8vw, 4.75rem);
-  background: var(--explorer-ink);
-  color: var(--explorer-sheet);
+  gap: clamp(1.15rem, 2.3vw, 1.6rem);
+  padding-block: clamp(1.7rem, 5vw, 3.55rem);
+  border-bottom: 1px solid var(--explorer-rule);
+  color: var(--explorer-ink);
 }
 
 .explorer-search-heading {
@@ -71,21 +70,18 @@
 }
 
 .explorer-title {
-  font-size: clamp(3rem, 9vw, 8.75rem);
-  font-weight: 760;
-  line-height: 0.91;
-  letter-spacing: -0.088em;
-}
-
-.explorer-title span {
-  display: block;
+  font-size: clamp(2.35rem, 6.15vw, 4.6rem);
+  font-weight: 730;
+  line-height: 1.03;
+  letter-spacing: -0.068em;
 }
 
 .explorer-search-heading p {
-  max-width: 25rem;
-  margin-top: 1.2rem;
-  color: #d0d0d0;
-  font-size: clamp(0.875rem, 1.6vw, 1rem);
+  max-width: 29rem;
+  margin-top: 0.65rem;
+  color: var(--explorer-muted);
+  font-size: clamp(0.875rem, 1.4vw, 1rem);
+  line-height: 1.6;
   word-break: keep-all;
 }
 
@@ -103,8 +99,18 @@
 }
 
 .explorer-search-form:focus-within {
-  outline: 2px solid #d0d0d0;
-  outline-offset: 3px;
+  outline: 2px solid var(--explorer-ink);
+  outline-offset: 2px;
+}
+
+.explorer-search:not(.explorer-search-compact) .explorer-search-form {
+  width: min(100%, 32rem);
+  border: 1px solid var(--explorer-rule);
+  border-radius: 0.65rem;
+}
+
+.explorer-search:not(.explorer-search-compact) .explorer-search-button {
+  border-radius: 0.4rem;
 }
 
 .explorer-search-field {
@@ -159,31 +165,48 @@
 
 .explorer-search-art {
   position: absolute;
-  top: -14%;
-  left: 47%;
-  width: 85%;
-  aspect-ratio: 1;
-  border-radius: 50%;
+  top: 50%;
+  right: clamp(0rem, 2.1vw, 1.5rem);
+  width: min(42%, 31rem);
+  aspect-ratio: 1.7;
+  overflow: hidden;
   background:
-    repeating-radial-gradient(
-      circle,
-      transparent 0 2.25%,
-      #fff3 2.4% 2.6%,
-      transparent 2.8% 4.6%
-    ),
-    conic-gradient(
-      from 145deg,
-      #1b1b1b,
-      #777 18%,
-      #2c2c2c 38%,
-      #b8b8b8 43%,
-      #383838 61%,
-      #181818 79%,
-      #1b1b1b
-    );
-  mask-image: radial-gradient(circle, #000 0 44%, transparent 67%);
-  opacity: 0.64;
+    repeating-linear-gradient(30deg, transparent 0 19px, #b1a99733 19px 20px),
+    repeating-linear-gradient(150deg, transparent 0 19px, #b1a99733 19px 20px),
+    linear-gradient(120deg, transparent 20%, #e4ded066 75%);
+  mask-image: radial-gradient(
+    ellipse at 57% 51%,
+    #000 15%,
+    #000e 49%,
+    transparent 74%
+  );
+  transform: translateY(-50%);
   pointer-events: none;
+}
+
+.explorer-search-art::before,
+.explorer-search-art::after {
+  position: absolute;
+  left: 34%;
+  width: 34%;
+  aspect-ratio: 1;
+  border: 1px solid #7d746959;
+  background:
+    repeating-linear-gradient(90deg, #8e857320 0 1px, transparent 1px 20%),
+    repeating-linear-gradient(0deg, #8e857320 0 1px, transparent 1px 20%),
+    #e5dfd45c;
+  transform: rotate(-30deg) skew(28deg);
+  content: "";
+}
+
+.explorer-search-art::before {
+  top: 18%;
+}
+
+.explorer-search-art::after {
+  top: 34%;
+  left: 40%;
+  background-color: #f6f2e985;
 }
 
 .explorer-search-compact {
@@ -193,6 +216,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
+  overflow: hidden;
   padding: 1rem 0;
   border-block: 1px solid var(--explorer-rule);
   background: transparent;
@@ -201,6 +225,8 @@
 
 .explorer-search-compact .explorer-title {
   font-size: clamp(1.8rem, 4.2vw, 3rem);
+  font-weight: 760;
+  line-height: 0.91;
   letter-spacing: -0.064em;
 }
 
@@ -236,80 +262,110 @@
   font-size: 0.875rem;
 }
 
-.explorer-progress-overlay {
-  position: fixed;
-  z-index: 55;
-  inset: 0;
+.explorer-gallery {
+  margin-top: clamp(1.55rem, 5vw, 3.3rem);
+}
+
+.explorer-gallery h2 {
+  margin-bottom: 1rem;
+  font-size: clamp(1.2rem, 2.7vw, 1.75rem);
+  font-weight: 730;
+  line-height: 1.15;
+  letter-spacing: -0.05em;
+}
+
+.explorer-gallery-grid {
   display: grid;
-  place-items: center;
-  padding: max(1rem, env(safe-area-inset-top))
-    max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom))
-    max(1rem, env(safe-area-inset-left));
-  background: rgb(0 0 0 / 16%);
-  pointer-events: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.15rem clamp(0.75rem, 2.25vw, 1.45rem);
 }
 
-.explorer-progress {
-  display: grid;
-  width: min(100%, 20rem);
-  justify-items: center;
-  gap: 0.9rem;
-  padding: 1.5rem 1.15rem 1.55rem;
-  border: 1px solid rgb(255 255 255 / 75%);
-  border-radius: 1.15rem;
-  background: rgb(255 255 255 / 98%);
-  box-shadow: 0 16px 48px rgb(0 0 0 / 12%);
-  color: var(--explorer-ink);
-  text-align: center;
-}
-
-.explorer-progress-ring {
-  width: clamp(5.35rem, 26vw, 6.5rem);
-  aspect-ratio: 1;
-}
-
-.explorer-progress-ring svg {
+.explorer-gallery-card {
   display: block;
+  min-width: 0;
+  border-radius: 0.65rem;
+}
+
+.explorer-gallery-art {
+  position: relative;
+  display: grid;
+  aspect-ratio: 1;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid #25231e10;
+  border-radius: 0.65rem;
+  background: linear-gradient(145deg, #efece5, #ded7ca);
+  color: #5b5144;
+  font-size: clamp(2.35rem, 8.5vw, 5rem);
+  font-weight: 610;
+  line-height: 1;
+}
+
+.explorer-gallery-art img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
+  object-fit: cover;
 }
 
-.explorer-progress-track,
-.explorer-progress-fill {
-  stroke-width: 6;
+.explorer-gallery-details {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.7rem 0.1rem 0.2rem;
 }
 
-.explorer-progress-track {
-  stroke: #dededc;
+.explorer-gallery-text {
+  min-width: 0;
 }
 
-.explorer-progress-fill {
-  stroke: var(--explorer-ink);
-  stroke-dasharray: 100;
-  stroke-dashoffset: calc(100 - var(--ring-fill, 18));
-  stroke-linecap: round;
+.explorer-gallery-text h3,
+.explorer-gallery-text p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.explorer-progress-motion {
-  display: none;
+.explorer-gallery-text h3 {
+  font-size: 0.95rem;
+  font-weight: 710;
+  line-height: 1.2;
+  letter-spacing: -0.026em;
 }
 
-.explorer-progress-copy h2 {
-  font-size: clamp(1rem, 4.2vw, 1.15rem);
-  font-weight: 680;
-  line-height: 1.25;
-  letter-spacing: -0.04em;
+.explorer-gallery-text p,
+.explorer-gallery-arrow {
+  margin-top: 0.2rem;
+  color: var(--explorer-muted);
+}
+
+.explorer-gallery-text p {
+  font-size: 0.76rem;
+  line-height: 1.3;
+}
+
+.explorer-gallery-card:hover h3 {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.explorer-gallery-empty {
+  padding-block: 0.7rem;
+  color: var(--explorer-muted);
+  font-size: 0.875rem;
   word-break: keep-all;
 }
 
-@media (max-height: 480px) {
-  .explorer-progress {
-    gap: 0.7rem;
-    padding-block: 0.8rem;
-  }
-
-  .explorer-progress-ring {
-    width: 4.3rem;
+@media (max-width: 41.99rem) {
+  .explorer-search-art {
+    top: 0.5rem;
+    right: 0;
+    width: min(55%, 12.5rem);
+    opacity: 0.52;
+    transform: none;
   }
 }
 
@@ -686,7 +742,7 @@
   }
 
   .explorer-search {
-    gap: 2.35rem;
+    gap: clamp(1.35rem, 2.2vw, 1.85rem);
   }
 
   .explorer-search-compact {
@@ -734,24 +790,24 @@
   }
 }
 
+@media (min-width: 48rem) {
+  .explorer-gallery-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .explorer-progress {
-    animation: explorer-rise 220ms cubic-bezier(0.18, 0.72, 0.24, 1) both;
+  .explorer-gallery-art img,
+  .explorer-gallery-arrow {
+    transition: transform 240ms ease;
   }
 
-  .explorer-progress-fill {
-    transition: stroke-dashoffset 1s cubic-bezier(0.2, 0.75, 0.25, 1);
+  .explorer-gallery-card:hover img {
+    transform: scale(1.04);
   }
 
-  .explorer-progress-motion {
-    display: block;
-    stroke: #929292;
-    stroke-width: 2.4;
-    stroke-dasharray: 6 94;
-    stroke-linecap: round;
-    transform-box: view-box;
-    transform-origin: center;
-    animation: explorer-progress-orbit 2.15s linear infinite;
+  .explorer-gallery-card:hover .explorer-gallery-arrow {
+    transform: translateX(0.15rem);
   }
 
   .explorer-search-button,
@@ -772,12 +828,6 @@
 
   .explorer-content-card a:hover .explorer-content-photo {
     transform: scale(1.04);
-  }
-}
-
-@keyframes explorer-progress-orbit {
-  to {
-    transform: rotate(1turn);
   }
 }
 

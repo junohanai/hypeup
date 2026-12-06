@@ -1,8 +1,12 @@
 import { getSql } from "@/lib/db";
-import type { DiscoveryResult } from "./discovery";
+import { instagramImageUrl, type DiscoveryResult } from "./discovery";
+import type { DiscoveryRecentCreator } from "./discovery-gallery";
 
 const MAX_RESULT_BYTES = 1_048_576;
 const MAX_ITEMS = 1_500;
+const GALLERY_CDN_URL =
+  "^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])*(cdninstagram[.]com|fbcdn[.]net)/[^[:space:][:cntrl:]]+$";
+const MAX_GALLERY_IMAGE_URL_LENGTH = 4_096;
 
 export async function readDiscoveryAnalysis(username: string) {
   const sql = await getSql();
@@ -12,6 +16,7 @@ export async function readDiscoveryAnalysis(username: string) {
   }>`
     select result, analyzed_at from hypeup_discovery_analysis
     where username = ${username} and analyzed_at > now() - interval '24 hours'
+      and result->>'source' in ('api', 'browser')
   `;
   return row
     ? {
@@ -19,6 +24,55 @@ export async function readDiscoveryAnalysis(username: string) {
         analyzedAt: new Date(row.analyzed_at).toISOString(),
       }
     : null;
+}
+
+export async function listRecentDiscoveryCreators(): Promise<
+  DiscoveryRecentCreator[]
+> {
+  const sql = await getSql();
+  const rows = await sql.query<DiscoveryRecentCreator>(
+    `select recent.username,
+       case when jsonb_typeof(recent.result->'name') = 'string' then
+         left(nullif(btrim(recent.result->>'name'), ''), 120)
+       end as name,
+       case when length(recent.result->>'avatarUrl') <= $2
+         and recent.result->>'avatarUrl' ~* $1
+         and position(chr(92) in (recent.result->>'avatarUrl')) = 0
+         then recent.result->>'avatarUrl'
+       end as "avatarUrl",
+       thumbnail.url as "coverUrl",
+       case when jsonb_typeof(recent.result->'followers') = 'number' then
+         case when (recent.result->>'followers')::numeric between 0 and 9007199254740991
+           and mod((recent.result->>'followers')::numeric, 1) = 0
+           then (recent.result->>'followers')::bigint
+         end
+       end as followers
+     from (
+       select username, result, analyzed_at
+       from hypeup_discovery_analysis
+       where analyzed_at > now() - interval '24 hours' and result->>'source' in ('api', 'browser')
+       order by analyzed_at desc nulls last, username
+       limit 12
+     ) as recent
+     left join lateral (
+       select item->>'imageUrl' as url
+       from jsonb_array_elements(case when jsonb_typeof(recent.result->'items') = 'array'
+         then recent.result->'items' else '[]'::jsonb end) with ordinality as media(item, index)
+       where length(item->>'imageUrl') <= $2 and item->>'imageUrl' ~* $1
+         and position(chr(92) in (item->>'imageUrl')) = 0
+       order by media.index
+       limit 1
+     ) as thumbnail on true
+     order by recent.analyzed_at desc, recent.username`,
+    [GALLERY_CDN_URL, MAX_GALLERY_IMAGE_URL_LENGTH],
+  );
+  return rows.map(({ username, name, avatarUrl, coverUrl, followers }) => ({
+    username,
+    name: name?.trim() || null,
+    avatarUrl: instagramImageUrl(avatarUrl),
+    coverUrl: instagramImageUrl(coverUrl),
+    followers,
+  }));
 }
 
 export async function claimDiscoveryAnalysis(

@@ -5,9 +5,10 @@ import {
   type CSSProperties,
   type FormEvent,
 } from "react";
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute, useRouter } from "@tanstack/react-router";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
   Camera,
@@ -15,9 +16,13 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react";
+import { ExplorerAnalysisProgress } from "@/components/explorer-analysis-progress";
 import { ExplorerBudget } from "@/components/explorer-budget";
+import { ExplorerGallery } from "@/components/explorer-gallery";
 import { LogoMark, Wordmark } from "@/components/logo";
 import { LENS_PUBLIC_ORIGIN } from "@/lib/hypeup/public-origin";
+import type { DiscoveryRecentCreator } from "@/lib/instagram/discovery-gallery";
+import { getExplorerGallery } from "@/lib/instagram/discovery-gallery-api";
 import { summarizeDiscovery } from "@/lib/instagram/discovery-metrics";
 import { streamDiscoverySearch } from "@/lib/instagram/discovery-stream-client";
 import {
@@ -34,6 +39,15 @@ import { cn } from "@/lib/utils";
 import "./explorer.css";
 
 export const Route = createFileRoute("/explore")({
+  validateSearch: (search: Record<string, unknown>): { creator?: string } => {
+    const creator =
+      typeof search.creator === "string" && search.creator.length <= 30
+        ? normalizeInstagramHandle(search.creator)
+        : null;
+    return creator ? { creator } : {};
+  },
+  loaderDeps: ({ search }) => ({ creator: search.creator }),
+  loader: ({ deps }) => getExplorerGallery({ data: deps }),
   head: () => ({
     meta: [
       { title: "Creator Explorer · Lens" },
@@ -45,7 +59,7 @@ export const Route = createFileRoute("/explore")({
     ],
     links: [{ rel: "canonical", href: `${LENS_PUBLIC_ORIGIN}/explore` }],
   }),
-  component: Explore,
+  component: ExploreRoute,
 });
 
 const integer = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 });
@@ -72,9 +86,39 @@ const searchStages = {
 
 type ActiveSearch = Pick<DiscoveryProgress, "stage" | "retrying">;
 
-function Explore() {
-  const [input, setInput] = useState("");
-  const [response, setResponse] = useState<DiscoveryResponse | null>(null);
+type SavedAnalysis = Extract<DiscoveryResponse, { ok: true }>;
+
+function ExploreRoute() {
+  const { creator } = Route.useSearch();
+  const { recent, analysis } = Route.useLoaderData();
+  return (
+    <Explore
+      key={creator ? `creator:${creator}` : "gallery"}
+      creator={creator}
+      recent={recent}
+      initialAnalysis={analysis}
+    />
+  );
+}
+
+function Explore({
+  creator,
+  recent,
+  initialAnalysis,
+}: {
+  creator?: string;
+  recent: DiscoveryRecentCreator[];
+  initialAnalysis: SavedAnalysis | null;
+}) {
+  const router = useRouter();
+  const [input, setInput] = useState(creator ? `@${creator}` : "");
+  const [response, setResponse] = useState<DiscoveryResponse | null>(
+    initialAnalysis,
+  );
+  const [animateOverview, setAnimateOverview] = useState(!initialAnalysis);
+  const [showExpired, setShowExpired] = useState(
+    Boolean(creator && !initialAnalysis),
+  );
   const [activeSearch, setActiveSearch] = useState<ActiveSearch | null>(null);
   const [requestKind, setRequestKind] = useState<"search" | "refresh" | null>(
     null,
@@ -117,6 +161,7 @@ function Explore() {
     request.current = controller;
     setRequestKind(kind);
     setRefreshError(null);
+    setShowExpired(false);
     if (kind === "search") setResponse(null);
 
     function receive(result: DiscoveryResponse) {
@@ -124,6 +169,7 @@ function Explore() {
       if (!result.ok && kind === "refresh" && result.reason !== "private") {
         setRefreshError(result.error);
       } else {
+        if (result.ok) setAnimateOverview(true);
         setResponse(result);
       }
     }
@@ -165,9 +211,35 @@ function Explore() {
           <LogoMark className="size-8" />
           <Wordmark />
         </Link>
-        <Link to="/" className="explorer-link">
-          Lens 홈 <ArrowUpRight className="size-4" aria-hidden />
-        </Link>
+        {creator ? (
+          <Link
+            to="/explore"
+            search={{}}
+            className="explorer-link"
+            preload={false}
+          >
+            <ArrowLeft className="size-4" aria-hidden /> 탐색으로
+          </Link>
+        ) : hasResult ? (
+          <button
+            type="button"
+            className="explorer-link"
+            disabled={busy}
+            onClick={() => {
+              setResponse(null);
+              setInput("");
+              void router.invalidate({
+                filter: (match) => match.routeId === Route.id,
+              });
+            }}
+          >
+            <ArrowLeft className="size-4" aria-hidden /> 탐색으로
+          </button>
+        ) : (
+          <Link to="/" className="explorer-link">
+            Lens 홈 <ArrowUpRight className="size-4" aria-hidden />
+          </Link>
+        )}
       </header>
 
       <main className="explorer-width pb-20">
@@ -230,6 +302,11 @@ function Explore() {
           ) : null}
         </section>
 
+        {showExpired ? (
+          <p className="explorer-search-error" role="status">
+            이 계정의 저장된 분석이 없어요. 검색하면 새로 분석할 수 있어요.
+          </p>
+        ) : null}
         {response?.ok === false ? (
           <div className="explorer-search-error" role="status">
             <p>{response.error}</p>
@@ -245,67 +322,21 @@ function Explore() {
             key={response.result.username}
             result={response.result}
             analysis={response.analysis}
+            animateOverview={animateOverview}
             busy={busy}
             refreshing={requestKind === "refresh"}
             refreshError={refreshError}
             onRefresh={() => void lookup(response.result.username, "refresh")}
           />
         ) : null}
+        {!hasResult ? <ExplorerGallery creators={recent} /> : null}
       </main>
       <p className="sr-only" role="status" aria-atomic="true">
         {stageTitle ?? (hasResult ? "분석 결과가 준비됐어요." : "")}
       </p>
       {stage && stageTitle ? (
-        <ExplorerSearchProgress title={stageTitle} fill={stage.fill} />
+        <ExplorerAnalysisProgress title={stageTitle} fill={stage.fill} />
       ) : null}
-    </div>
-  );
-}
-
-function ExplorerSearchProgress({
-  title,
-  fill,
-}: {
-  title: string;
-  fill: number;
-}) {
-  return (
-    <div className="explorer-progress-overlay">
-      <section className="explorer-progress" aria-label="분석 진행 상황">
-        <div
-          className="explorer-progress-ring"
-          role="progressbar"
-          aria-label={title}
-          style={{ "--ring-fill": fill } as CSSProperties}
-        >
-          <svg viewBox="0 0 112 112" fill="none" aria-hidden="true">
-            <circle
-              className="explorer-progress-track"
-              cx="56"
-              cy="56"
-              r="48"
-            />
-            <circle
-              className="explorer-progress-fill"
-              cx="56"
-              cy="56"
-              r="48"
-              pathLength="100"
-              transform="rotate(-90 56 56)"
-            />
-            <circle
-              className="explorer-progress-motion"
-              cx="56"
-              cy="56"
-              r="48"
-              pathLength="100"
-            />
-          </svg>
-        </div>
-        <div className="explorer-progress-copy">
-          <h2>{title}</h2>
-        </div>
-      </section>
     </div>
   );
 }
@@ -365,16 +396,18 @@ function formatReactionRate(value: number) {
 const metricStaggerMs = 72;
 const metricRevealMs = 920;
 
-function useMetricReveal(count: number) {
+function useMetricReveal(count: number, animate: boolean) {
   const duration = metricRevealMs + Math.max(0, count - 1) * metricStaggerMs;
   const [elapsed, setElapsed] = useState(() =>
-    typeof window !== "undefined" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    !animate ||
+    (typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches)
       ? duration
       : 0,
   );
 
   useEffect(() => {
+    if (!animate) return;
     const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
     let frame = 0;
     let start: number | undefined;
@@ -400,13 +433,14 @@ function useMetricReveal(count: number) {
       window.cancelAnimationFrame(frame);
       preference.removeEventListener("change", revealImmediately);
     };
-  }, [duration]);
+  }, [animate, duration]);
 
   return elapsed;
 }
 
 type ReportControls = {
   analysis?: DiscoveryAnalysis;
+  animateOverview: boolean;
   busy: boolean;
   refreshing: boolean;
   refreshError: string | null;
@@ -437,6 +471,7 @@ function DiscoveryReport({
   result,
   summary,
   analysis,
+  animateOverview,
   busy,
   refreshing,
   refreshError,
@@ -446,7 +481,7 @@ function DiscoveryReport({
   summary: ReturnType<typeof summarizeDiscovery>;
 } & ReportControls) {
   const metrics = createOverview(result, summary);
-  const elapsed = useMetricReveal(metrics.length);
+  const elapsed = useMetricReveal(metrics.length, animateOverview);
   const analyzedAt = analysis ? Date.parse(analysis.analyzedAt) : NaN;
 
   return (
