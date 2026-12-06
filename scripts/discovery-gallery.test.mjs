@@ -130,6 +130,9 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
     for (const [index, handle] of handles.entries()) {
       if (index >= 2) await insert(resultFor(handle), index);
     }
+    await sql`update hypeup_discovery_analysis
+      set analyzed_at = date_trunc('second', now()) - interval '11 minutes' + interval '123456 microseconds'
+      where username in (${handles[11]}, ${handles[12]})`;
     await insert(resultFor("expired_creator"), 1_441);
     await insert(resultFor("lens_fallback", { source: "lens" }), 0);
     await sql`insert into hypeup_discovery_analysis (username, lease_id, lease_expires_at)
@@ -145,6 +148,21 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
     assert.deepEqual(
       gallery.recent.map(({ username }) => username),
       handles.slice(0, 12),
+    );
+    assert.equal(typeof gallery.nextCursor, "string");
+    const nextPage = await getExplorerGallery({
+      data: { cursor: gallery.nextCursor },
+    });
+    assert.deepEqual(
+      nextPage.recent.map(({ username }) => username),
+      handles.slice(12),
+    );
+    assert.deepEqual(
+      { ...nextPage, recent: [] },
+      { recent: [], nextCursor: null, analysis: null },
+    );
+    await assert.rejects(
+      getExplorerGallery({ data: { cursor: "not a cursor" } }),
     );
     assert.deepEqual(gallery.recent[0], {
       username: handles[0],
@@ -166,6 +184,7 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
       }),
       {
         recent: [],
+        nextCursor: null,
         analysis: {
           ok: true,
           result: eligible,
@@ -240,6 +259,12 @@ test("Explorer serves slim recent cards and cache-only creator and comparison re
     ]) {
       assert.deepEqual(await compare(invalid), []);
     }
+    // The token includes the true microsecond key, not the anchor's current row.
+    await sql`update hypeup_discovery_analysis set analyzed_at = now() where username = ${handles[11]}`;
+    assert.deepEqual(
+      await getExplorerGallery({ data: { cursor: gallery.nextCursor } }),
+      nextPage,
+    );
     assert.equal(globalThis.__galleryDiscoveryImports, 0);
     assert.equal(fetchCalls, 0);
     assert.equal(globalThis.__galleryHeaders.get("cache-control"), "no-store");

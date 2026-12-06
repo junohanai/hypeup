@@ -62,13 +62,17 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
         calls.push(["claim", allowed]);
         return source;
       },
-      async finish(job, result) {
-        outcomes.push([job, result]);
+      async finish(job, result, publication) {
+        outcomes.push([job, result, publication]);
         return true;
       },
       async cachedMetrics() {
         return null;
       },
+      async claimAnalysis() {
+        return true;
+      },
+      async releaseAnalysis() {},
       async mainRestricted() {
         return false;
       },
@@ -103,6 +107,27 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
 
     const targetDeps = { ...deps, claim: async () => target };
     const noBrowser = () => assert.fail("No browser call is expected");
+    assert.deepEqual(
+      await executeDiscoveryRosterTick({
+        ...targetDeps,
+        claimAnalysis: async () => false,
+        browser: noBrowser,
+      }),
+      { state: "deferred", kind: "lookup" },
+    );
+    let sharedReads = 0;
+    assert.deepEqual(
+      await executeDiscoveryRosterTick({
+        ...targetDeps,
+        claimAnalysis: async () => false,
+        browser: noBrowser,
+        cachedMetrics: async () =>
+          ++sharedReads === 1
+            ? null
+            : { metrics, analyzedAt: "2026-12-06T12:00:00.000Z" },
+      }),
+      { state: "processed", kind: "lookup" },
+    );
     assert.deepEqual(
       await executeDiscoveryRosterTick({
         ...targetDeps,
@@ -148,6 +173,41 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
       { state: "processed", kind: "lookup" },
     );
     assert.equal(outcomes.at(-1)[1].clearMetrics, true);
+    assert.deepEqual(outcomes.at(-1)[2], { kind: "private" });
+    const fresh = {
+      source: "browser",
+      username: "example",
+      avatarUrl: null,
+      followers: 100,
+      following: null,
+      mediaCount: 4,
+      items: [],
+      reelsUnavailable: false,
+    };
+    const permits = [];
+    assert.deepEqual(
+      await executeDiscoveryRosterTick({
+        ...targetDeps,
+        claimAnalysis: async (...args) => {
+          permits.push(args);
+          return true;
+        },
+        releaseAnalysis: async (...args) => {
+          permits.push(args);
+        },
+        browser: async () => ({
+          state: "ready",
+          outcome: "found",
+          result: fresh,
+        }),
+      }),
+      { state: "processed", kind: "lookup" },
+    );
+    assert.deepEqual(permits, [
+      ["example", "lease", false],
+      ["example", "lease", false],
+    ]);
+    assert.deepEqual(outcomes.at(-1)[2], { kind: "public", result: fresh });
     assert.deepEqual(
       await executeDiscoveryRosterTick({
         ...deps,

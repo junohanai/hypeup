@@ -10,5 +10,6 @@ export type DiscoveryRecentCreator = {
 
 export type DiscoveryGallery = {
   recent: DiscoveryRecentCreator[];
+  nextCursor: string | null;
   analysis: Extract<DiscoveryResponse, { ok: true }> | null;
 };

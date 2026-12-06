@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { env } from "@/lib/env.server";
 import type { DiscoveryResult } from "./discovery";
 import { normalizeInstagramHandle } from "./discovery";
+import type { DiscoveryAnalysisPublication } from "./discovery-cache.server";
 import { summarizeDiscovery } from "./discovery-metrics";
 import {
   DISCOVERY_ROSTER_FOLLOWING_LIMIT,
@@ -53,8 +54,22 @@ type StoredMetrics = { metrics: RosterMetrics; analyzedAt: string };
 type RosterTickDeps = {
   configured: boolean;
   claim: (allowWork: boolean) => Promise<RosterClaim | null>;
-  finish: (claim: RosterClaim, outcome: RosterFinish) => Promise<boolean>;
+  finish: (
+    claim: RosterClaim,
+    outcome: RosterFinish,
+    publication?: DiscoveryAnalysisPublication,
+  ) => Promise<boolean>;
   cachedMetrics: (username: string) => Promise<StoredMetrics | null>;
+  claimAnalysis: (
+    username: string,
+    leaseId: string,
+    refresh: boolean,
+  ) => Promise<boolean>;
+  releaseAnalysis: (
+    username: string,
+    leaseId: string,
+    knownPrivate?: boolean,
+  ) => Promise<void>;
   browser: (
     kind: RosterClaim["kind"],
     username: string,
@@ -145,9 +160,11 @@ export async function executeDiscoveryRosterTick(
   if (!deps.configured) return { state: "unconfigured" };
   if (!task) return { state: "idle" };
   const claimed = task;
+  let analysisClaimed = false;
+  let publication: DiscoveryAnalysisPublication | undefined;
 
   async function settle(outcome: RosterFinish): Promise<RosterTickState> {
-    const accepted = await deps.finish(claimed, outcome);
+    const accepted = await deps.finish(claimed, outcome, publication);
     return {
       kind: claimed.kind,
       state: !accepted
@@ -160,16 +177,66 @@ export async function executeDiscoveryRosterTick(
     };
   }
 
+  const reuse = (cached: StoredMetrics): RosterFinish => ({
+    state: "done",
+    ...cached,
+    message: "24시간 이내 분석을 재사용했어요.",
+  });
+
+  const busy = (): RosterFinish => ({
+    state: "retry",
+    pause: false,
+    retryAfterSeconds: 60,
+    message: workerMessages.busy,
+  });
+
+  async function resolveLive(): Promise<RosterFinish> {
+    const read = await deps.browser(claimed.kind, claimed.username);
+    if (read?.state !== "ready") {
+      const state = read?.state ?? "waiting";
+      return {
+        state: "retry",
+        message: workerMessages[state],
+        pause: state !== "busy",
+        retryAfterSeconds: state === "restricted" ? 300 : 60,
+      };
+    }
+    if (claimed.kind === "following" && read.outcome === "following")
+      return followingOutcome(read.following);
+    if (
+      claimed.kind === "lookup" &&
+      read.outcome === "found" &&
+      read.result.username === claimed.username &&
+      (read.result.source === "browser" || read.result.source === "api")
+    ) {
+      const result = {
+        state: "done" as const,
+        metrics: toDiscoveryRosterMetrics(read.result),
+        analyzedAt: deps.now?.() ?? new Date().toISOString(),
+      };
+      publication = { kind: "public", result: read.result };
+      return result;
+    }
+    if (read.outcome === "private") {
+      if (claimed.kind === "lookup") publication = { kind: "private" };
+      return {
+        state: "skipped",
+        clearMetrics: true,
+        message: "비공개 계정이라 건너뛰었어요.",
+      };
+    }
+    return {
+      state: "skipped",
+      message: "Instagram에서 이 계정을 확인하지 못했어요.",
+    };
+  }
+
   let outcome: RosterFinish;
   try {
     const cached =
       task.kind === "lookup" ? await deps.cachedMetrics(task.username) : null;
     if (cached) {
-      outcome = {
-        state: "done",
-        ...cached,
-        message: "24시간 이내 분석을 재사용했어요.",
-      };
+      outcome = reuse(cached);
     } else if (await deps.mainRestricted()) {
       outcome = {
         state: "retry",
@@ -178,45 +245,22 @@ export async function executeDiscoveryRosterTick(
         message:
           "운영 브라우저가 Instagram의 제한을 받아 배치도 일시 정지했어요.",
       };
-    } else {
-      const read = await deps.browser(task.kind, task.username);
-      if (read?.state === "ready") {
-        if (task.kind === "following" && read.outcome === "following") {
-          outcome = followingOutcome(read.following);
-        } else if (
-          task.kind === "lookup" &&
-          read.outcome === "found" &&
-          read.result.username === task.username &&
-          read.result.source !== "lens"
-        ) {
-          outcome = {
-            state: "done",
-            metrics: toDiscoveryRosterMetrics(read.result),
-            analyzedAt: deps.now?.() ?? new Date().toISOString(),
-          };
-        } else if (read.outcome === "private") {
-          outcome = {
-            state: "skipped",
-            clearMetrics: true,
-            message: "비공개 계정이라 건너뛰었어요.",
-          };
-        } else {
-          outcome = {
-            state: "skipped",
-            message: "Instagram에서 이 계정을 확인하지 못했어요.",
-          };
-        }
-      } else {
-        const state = read?.state ?? "waiting";
-        outcome = {
-          state: "retry",
-          message: workerMessages[state],
-          pause: state !== "busy",
-          retryAfterSeconds: state === "restricted" ? 300 : 60,
-        };
+    } else if (task.kind === "lookup") {
+      analysisClaimed = await deps.claimAnalysis(
+        task.username,
+        task.leaseId,
+        false,
+      );
+      if (analysisClaimed) outcome = await resolveLive();
+      else {
+        const shared = await deps.cachedMetrics(task.username);
+        outcome = shared ? reuse(shared) : busy();
       }
+    } else {
+      outcome = await resolveLive();
     }
   } catch {
+    publication = undefined;
     outcome = {
       state: "retry",
       message: "배치 작업을 처리하지 못했어요. 브라우저 상태를 확인하세요.",
@@ -224,20 +268,43 @@ export async function executeDiscoveryRosterTick(
       retryAfterSeconds: 60,
     };
   }
-  return settle(outcome);
+  try {
+    return await settle(outcome);
+  } finally {
+    if (analysisClaimed) {
+      await deps
+        .releaseAnalysis(
+          task.username,
+          task.leaseId,
+          publication?.kind === "private",
+        )
+        .catch(() => undefined);
+    }
+  }
 }
 
 export async function runDiscoveryRosterTick() {
-  const [store, browser] = await Promise.all([
+  const [store, browser, cache] = await Promise.all([
     import("./discovery-roster.server"),
     import("./discovery-sandbox.server"),
+    import("./discovery-cache.server"),
   ]);
   const status = await browser.getBatchDiscoveryBrowserStatus();
   return executeDiscoveryRosterTick({
     configured: status.mode === "signed_in_browser",
     claim: store.claimDiscoveryRosterTask,
     finish: store.finishDiscoveryRosterTask,
-    cachedMetrics: store.getFreshDiscoveryRosterMetrics,
+    async cachedMetrics(username) {
+      const cached = await cache.readDiscoveryAnalysis(username);
+      return cached
+        ? {
+            metrics: toDiscoveryRosterMetrics(cached.result),
+            analyzedAt: cached.analyzedAt,
+          }
+        : null;
+    },
+    claimAnalysis: cache.claimDiscoveryAnalysis,
+    releaseAnalysis: cache.releaseDiscoveryAnalysis,
     browser: browser.runBatchDiscoveryBrowser,
     async mainRestricted() {
       return (

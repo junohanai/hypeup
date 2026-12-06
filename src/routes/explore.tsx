@@ -1,5 +1,7 @@
 import {
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -104,7 +106,8 @@ type CompareSelection = {
 
 function ExploreRoute() {
   const { creator } = Route.useSearch();
-  const { recent, analysis } = Route.useLoaderData();
+  const { recent, nextCursor, analysis } = Route.useLoaderData();
+  const gallery = useGalleryPagination(recent, nextCursor);
   const [compareSelection, setCompareSelection] = useState({
     handles: [] as string[],
     message: "",
@@ -132,21 +135,141 @@ function ExploreRoute() {
     <Explore
       key={creator ? `creator:${creator}` : "gallery"}
       creator={creator}
-      recent={recent}
+      gallery={gallery}
       initialAnalysis={analysis}
       compare={{ ...compareSelection, onToggle: toggleCompare }}
     />
   );
 }
 
+type GalleryPageState = {
+  origin: string;
+  creators: DiscoveryRecentCreator[];
+  nextCursor: string | null;
+  visited: Set<string>;
+  autoLoads: number;
+  state: "ready" | "loading" | "error";
+};
+
+const galleryAutoLoadLimit = 2;
+
+function appendUniqueCreators(
+  existing: readonly DiscoveryRecentCreator[],
+  incoming: readonly DiscoveryRecentCreator[],
+) {
+  const usernames = new Set(existing.map(({ username }) => username));
+  return [
+    ...existing,
+    ...incoming.filter(({ username }) => {
+      if (usernames.has(username)) return false;
+      usernames.add(username);
+      return true;
+    }),
+  ];
+}
+
+function useGalleryPagination(
+  initial: DiscoveryRecentCreator[],
+  origin: string | null,
+) {
+  const [paging, setPaging] = useState<GalleryPageState | null>(null);
+  const request = useRef<{
+    controller: AbortController;
+    origin: string;
+  } | null>(null);
+  const current = paging?.origin === origin ? paging : null;
+  const cursor = current ? current.nextCursor : origin;
+  const loading = current?.state === "loading";
+  const error = current?.state === "error";
+  const canAutoLoad =
+    !loading && !error && (current?.autoLoads ?? 0) < galleryAutoLoadLimit;
+  const creators = useMemo(
+    () => (current ? appendUniqueCreators(initial, current.creators) : initial),
+    [initial, current],
+  );
+
+  // Keep appended pages for back navigation in the same gallery, but stop
+  // pending reads if the route leaves this cursor lineage.
+  useEffect(
+    () => () => {
+      const previous = request.current;
+      if (!previous || previous.origin !== origin) return;
+      previous.controller.abort();
+      request.current = null;
+      setPaging((state) =>
+        state?.origin === origin && state.state === "loading"
+          ? { ...state, state: "ready" }
+          : state,
+      );
+    },
+    [origin],
+  );
+
+  const loadMore = useCallback(
+    async (automatic: boolean) => {
+      if (!origin || !cursor || request.current || (automatic && !canAutoLoad))
+        return;
+      const controller = new AbortController();
+      const active = { controller, origin };
+      request.current = active;
+      setPaging((previous) =>
+        previous?.origin === origin
+          ? { ...previous, state: "loading" }
+          : {
+              origin,
+              creators: [],
+              nextCursor: cursor,
+              visited: new Set(),
+              autoLoads: 0,
+              state: "loading",
+            },
+      );
+      try {
+        const page = await getExplorerGallery({
+          data: { cursor },
+          signal: controller.signal,
+        });
+        if (request.current !== active || controller.signal.aborted) return;
+        setPaging((previous) => {
+          if (previous?.origin !== origin) return previous;
+          const visited = new Set(previous.visited).add(cursor);
+          return {
+            ...previous,
+            creators: appendUniqueCreators(previous.creators, page.recent),
+            nextCursor:
+              page.nextCursor && !visited.has(page.nextCursor)
+                ? page.nextCursor
+                : null,
+            visited,
+            autoLoads: previous.autoLoads + Number(automatic),
+            state: "ready",
+          };
+        });
+      } catch {
+        if (request.current !== active || controller.signal.aborted) return;
+        setPaging((previous) =>
+          previous?.origin === origin
+            ? { ...previous, state: "error" }
+            : previous,
+        );
+      } finally {
+        if (request.current === active) request.current = null;
+      }
+    },
+    [canAutoLoad, cursor, origin],
+  );
+
+  return { creators, hasMore: !!cursor, loading, error, canAutoLoad, loadMore };
+}
+
 function Explore({
   creator,
-  recent,
+  gallery,
   initialAnalysis,
   compare,
 }: {
   creator?: string;
-  recent: DiscoveryRecentCreator[];
+  gallery: ReturnType<typeof useGalleryPagination>;
   initialAnalysis: SavedAnalysis | null;
   compare: CompareSelection;
 }) {
@@ -407,7 +530,8 @@ function Explore({
         ) : null}
         {!hasResult ? (
           <ExplorerGallery
-            creators={recent}
+            {...gallery}
+            canAutoLoad={gallery.canAutoLoad && !busy && !batchOpen}
             selection={compare.handles}
             onToggleCompare={compare.onToggle}
           />

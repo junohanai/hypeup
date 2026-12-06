@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { getSql } from "@/lib/db";
 import { normalizeInstagramHandle } from "./discovery";
 import {
+  serializeRosterDiscoveryAnalysis,
+  type DiscoveryAnalysisPublication,
+} from "./discovery-cache.server";
+import {
   DISCOVERY_ROSTER_FOLLOWING_LIMIT,
   DISCOVERY_ROSTER_PAGE_SIZE,
   DISCOVERY_ROSTER_SOURCES,
@@ -197,9 +201,23 @@ function finishData(
 export async function finishDiscoveryRosterTask(
   claim: RosterClaim,
   outcome: RosterFinish,
+  publication?: DiscoveryAnalysisPublication,
 ): Promise<boolean> {
   const data = finishData(claim.kind, outcome);
   if (!data) return false;
+  const shared =
+    publication?.kind === "public"
+      ? serializeRosterDiscoveryAnalysis(claim.username, publication.result)
+      : null;
+  const privateAccount = publication?.kind === "private";
+  if (
+    publication &&
+    (claim.kind !== "lookup" ||
+      (publication.kind === "public"
+        ? !shared || !data.snapshot
+        : !data.clearsMetrics))
+  )
+    return false;
   const sql = await getSql();
   const [row] = await sql.query<{ id: string }>(
     `with payload as materialized (
@@ -210,6 +228,14 @@ export async function finishDiscoveryRosterTask(
     ), next_handles as materialized (
       select handles.username, handles.position from payload
       cross join jsonb_array_elements_text(payload.handles) with ordinality as handles(username, position)
+    ), locked_analysis as materialized (
+      -- Hold the shared row until the roster fence and publication both finish.
+      -- A waiting lock rechecks lease ownership after a concurrent replacement.
+      select analysis.lease_expires_at
+      from hypeup_discovery_analysis analysis
+      where ($6::jsonb is not null or $7::boolean) and analysis.username = $4
+        and analysis.lease_id = $2 and analysis.lease_expires_at > statement_timestamp()
+      for update of analysis
     ), fenced as (
       update hypeup_discovery_roster_run run
       set lease_id = null, lease_expires_at = null, current_job_id = null,
@@ -239,6 +265,9 @@ export async function finishDiscoveryRosterTask(
       ) plan
       where run.id = $1 and run.lease_id = $2 and run.lease_expires_at > clock_timestamp()
         and run.current_job_id = plan.job_id and run.state in ('running', 'paused')
+        and (($6::jsonb is null and not $7::boolean) or exists (
+          select 1 from locked_analysis where lease_expires_at > clock_timestamp()
+        ))
       returning run.id, plan.job_id
     ), finished as (
       update hypeup_discovery_roster_job job
@@ -247,6 +276,19 @@ export async function finishDiscoveryRosterTask(
         updated_at = clock_timestamp()
       from fenced, payload where job.id = fenced.job_id and job.run_id = fenced.id
       returning job.run_id, job.kind, job.username, job.state, job.updated_at, job.message
+    ), cache_saved as (
+      update hypeup_discovery_analysis analysis
+      set result = $6::jsonb,
+        analyzed_at = least((payload.snapshot->>'analyzedAt')::timestamptz, statement_timestamp()),
+        lease_id = null, lease_expires_at = null
+      from finished cross join payload
+      where $6::jsonb is not null and finished.kind = 'lookup' and finished.state = 'done'
+        and analysis.username = finished.username and analysis.lease_id = $2
+        and analysis.lease_expires_at > statement_timestamp()
+    ), cache_private as (
+      delete from hypeup_discovery_analysis analysis using finished
+      where $7::boolean and finished.kind = 'lookup' and analysis.username = finished.username
+        and analysis.lease_id = $2 and analysis.lease_expires_at > statement_timestamp()
     ), enqueued as (
       insert into hypeup_discovery_roster_job (run_id, kind, username)
       select finished.run_id, 'lookup', next_handles.username
@@ -302,6 +344,8 @@ export async function finishDiscoveryRosterTask(
       claim.kind,
       claim.username,
       JSON.stringify({ ...data, snapshot: data.snapshot ?? undefined }),
+      shared,
+      privateAccount,
     ],
   );
   return row != null;

@@ -77,6 +77,15 @@ test("the discovery roster fences leases, deduplicates sources, and protects its
     } = await server.ssrLoadModule(
       "/src/lib/instagram/discovery-roster.server.ts",
     );
+    const {
+      claimDiscoveryAnalysis: claimPublic,
+      readDiscoveryAnalysis: readPublic,
+      releaseDiscoveryAnalysis: releasePublic,
+      saveDiscoveryAnalysis: savePublic,
+      listRecentDiscoveryCreators: publicGallery,
+    } = await server.ssrLoadModule(
+      "/src/lib/instagram/discovery-cache.server.ts",
+    );
     await db.exec("create role roster_test_client");
     const [security] = await sql`
       select count(*) as protected_tables from pg_class
@@ -233,6 +242,8 @@ test("the discovery roster fences leases, deduplicates sources, and protects its
       true,
     );
     assert.deepEqual(await cached("@ALPHA"), { metrics, analyzedAt });
+    assert.equal(await readPublic("alpha"), null);
+    assert.deepEqual(await publicGallery(), { recent: [], nextCursor: null });
     assert.equal(
       await finish(alpha, {
         state: "failed",
@@ -368,6 +379,144 @@ test("the discovery roster fences leases, deduplicates sources, and protects its
     assert.equal(betaResult.updatedAt, old);
     assert.ok(betaResult.lastAttemptAt > old);
     assert.deepEqual(betaResult.sources, ["hseoww", "navi_gate_"]);
+
+    const candidate = await claim();
+    assert.equal(candidate.username, "z00");
+    const item = {
+      id: "sample_reel",
+      kind: "reel",
+      url: "https://www.instagram.com/reel/sample_reel/",
+      imageUrl: "https://cdninstagram.com/reel.webp",
+      likes: 0,
+      comments: 4,
+      views: 701,
+      discoveredBy: "private-source",
+    };
+    const scrape = {
+      source: "browser",
+      username: candidate.username,
+      name: "Fixture profile",
+      avatarUrl: null,
+      followers: 100,
+      following: 5,
+      mediaCount: 1,
+      items: [item],
+      reelsUnavailable: false,
+      coverage: "complete",
+      sources: ["hseoww"],
+      followingHandles: ["hidden-following-list"],
+    };
+    const result = {
+      state: "done",
+      metrics,
+      analyzedAt: new Date().toISOString(),
+    };
+    const publication = { kind: "public", result: scrape };
+    assert.equal(
+      await claimPublic(candidate.username, "interactive-lease", false),
+      true,
+    );
+    assert.equal(await finish(candidate, result, publication), false);
+    assert.equal(await readPublic(candidate.username), null);
+    await releasePublic(candidate.username, "interactive-lease");
+    assert.equal(
+      await claimPublic(candidate.username, candidate.leaseId, false),
+      true,
+    );
+    // A shared lease that expires and is replaced while the independently
+    // valid roster lease remains must never mark the roster job completed.
+    await sql`update hypeup_discovery_analysis set lease_expires_at = now() - interval '1 second'
+      where username = ${candidate.username}`;
+    assert.equal(
+      await claimPublic(candidate.username, "replacement-owner", false),
+      true,
+    );
+    assert.equal(await finish(candidate, result, publication), false);
+    assert.equal(
+      (await page({ query: candidate.username })).rows[0].state,
+      "running",
+    );
+    assert.equal(await readPublic(candidate.username), null);
+    await releasePublic(candidate.username, "replacement-owner");
+    assert.equal(
+      await claimPublic(candidate.username, candidate.leaseId, false),
+      true,
+    );
+    assert.equal(
+      await finish({ ...candidate, leaseId: "replaced" }, result, publication),
+      false,
+    );
+    // PGlite is single-connection, so additionally verify that Postgres plans
+    // an actual cache-row lock, rather than testing only a serial take-over.
+    const query = db.query;
+    let finishPlan;
+    db.query = async function (statement, params, options) {
+      if (statement.includes("cache_saved as (")) {
+        const plan = await query.call(
+          this,
+          `explain (format json) ${statement}`,
+          params,
+        );
+        finishPlan = plan.rows[0]["QUERY PLAN"][0].Plan;
+      }
+      return query.call(this, statement, params, options);
+    };
+    try {
+      assert.equal(await finish(candidate, result, publication), true);
+    } finally {
+      db.query = query;
+    }
+    const locksCacheLease = (node) =>
+      Boolean(
+        node &&
+        ((node["Node Type"] === "LockRows" &&
+          node["Subplan Name"] === "CTE locked_analysis") ||
+          node.Plans?.some(locksCacheLease)),
+      );
+    assert.ok(locksCacheLease(finishPlan));
+    const published = await readPublic(candidate.username);
+    assert.equal(published.analyzedAt, result.analyzedAt);
+    assert.equal(published.result.items[0].views, 701);
+    assert.equal(published.result.items[0].likes, 0);
+    assert.equal(published.result.items[0].discoveredBy, undefined);
+    assert.equal(published.result.sources, undefined);
+    assert.equal(published.result.followingHandles, undefined);
+    assert.equal(
+      await savePublic(candidate.username, "interactive-lease", scrape),
+      null,
+    );
+    assert.deepEqual((await publicGallery()).recent, [
+      {
+        username: candidate.username,
+        name: "Fixture profile",
+        avatarUrl: null,
+        coverUrl: item.imageUrl,
+        followers: 100,
+      },
+    ]);
+
+    const laterPrivate = await claim();
+    assert.equal(laterPrivate.username, "z01");
+    await sql`insert into hypeup_discovery_analysis (username, result, analyzed_at)
+      values (${laterPrivate.username}, ${JSON.stringify({ ...scrape, username: laterPrivate.username })}::jsonb,
+        now() - interval '25 hours')`;
+    assert.equal(
+      await claimPublic(laterPrivate.username, laterPrivate.leaseId, false),
+      true,
+    );
+    assert.equal(
+      await finish(
+        laterPrivate,
+        { state: "skipped", message: "비공개", clearMetrics: true },
+        { kind: "private" },
+      ),
+      true,
+    );
+    assert.deepEqual(
+      await sql`select username from hypeup_discovery_analysis where username = ${laterPrivate.username}`,
+      [],
+    );
+
     assert.equal((await page()).rows.length, 25);
     const last = await page({ page: 999 });
     assert.equal(last.page, 2);

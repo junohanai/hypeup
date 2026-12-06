@@ -1,19 +1,90 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, Check, GitCompareArrows, Plus } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowRight,
+  Check,
+  GitCompareArrows,
+  LoaderCircle,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
 import { formatCount } from "@/lib/hypeup/format";
 import type { DiscoveryRecentCreator } from "@/lib/instagram/discovery-gallery";
 import { DISCOVERY_COMPARISON_LIMIT } from "@/lib/instagram/discovery";
 
 export function ExplorerGallery({
   creators,
+  hasMore,
+  loading,
+  error,
+  canAutoLoad,
+  loadMore,
   selection,
   onToggleCompare,
 }: {
   creators: readonly DiscoveryRecentCreator[];
+  hasMore: boolean;
+  loading: boolean;
+  error: boolean;
+  canAutoLoad: boolean;
+  loadMore: (automatic: boolean) => void;
   selection: string[];
   onToggleCompare: (username: string) => void;
 }) {
+  const grid = useRef<HTMLUListElement | null>(null);
+  const sentinel = useRef<HTMLDivElement | null>(null);
+  const keyboardRequest = useRef<{
+    count: number;
+    button: HTMLButtonElement;
+  } | null>(null);
+
+  useEffect(() => {
+    const target = sentinel.current;
+    if (
+      !target ||
+      !hasMore ||
+      !canAutoLoad ||
+      typeof IntersectionObserver === "undefined"
+    )
+      return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        loadMore(true);
+      },
+      { rootMargin: "0px 0px 220px 0px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [canAutoLoad, hasMore, loadMore]);
+
+  useEffect(() => {
+    const intent = keyboardRequest.current;
+    if (!intent || loading) return;
+    keyboardRequest.current = null;
+    const focusStayedHere =
+      document.activeElement === intent.button ||
+      (!intent.button.isConnected && document.activeElement === document.body);
+    if (focusStayedHere && creators.length > intent.count) {
+      grid.current?.children[intent.count]
+        ?.querySelector<HTMLAnchorElement>(".explorer-gallery-card")
+        ?.focus();
+    }
+  }, [creators.length, loading]);
+
+  function requestFromButton(event: MouseEvent<HTMLButtonElement>) {
+    if (loading) return;
+    if (event.detail === 0) {
+      keyboardRequest.current = {
+        count: creators.length,
+        button: event.currentTarget,
+      };
+    }
+    loadMore(false);
+  }
+
   return (
     <section
       className="explorer-gallery"
@@ -30,7 +101,7 @@ export function ExplorerGallery({
         </p>
       ) : null}
       {creators.length ? (
-        <ul className="explorer-gallery-grid">
+        <ul className="explorer-gallery-grid" ref={grid}>
           {creators.map((creator) => (
             <li className="explorer-gallery-entry" key={creator.username}>
               <CreatorCard creator={creator} />
@@ -43,11 +114,42 @@ export function ExplorerGallery({
             </li>
           ))}
         </ul>
-      ) : (
+      ) : !hasMore ? (
         <p className="explorer-gallery-empty">
           조회된 인플루언서를 이곳에서 다시 열 수 있어요.
         </p>
-      )}
+      ) : null}
+      {hasMore ? (
+        <div className="explorer-gallery-pagination" ref={sentinel}>
+          {error ? (
+            <p className="explorer-gallery-pagination-error" role="status">
+              추가 결과를 불러오지 못했어요.
+            </p>
+          ) : null}
+          <button
+            type="button"
+            className="explorer-gallery-more"
+            aria-disabled={loading || undefined}
+            aria-busy={loading || undefined}
+            onClick={requestFromButton}
+          >
+            {loading ? (
+              <LoaderCircle
+                className="size-4 motion-safe:animate-spin"
+                aria-hidden
+              />
+            ) : error ? (
+              <RefreshCw className="size-4" aria-hidden />
+            ) : (
+              <ArrowDown className="size-4" aria-hidden />
+            )}
+            {loading ? "불러오는 중" : error ? "다시 시도" : "더 보기"}
+          </button>
+        </div>
+      ) : null}
+      <p className="sr-only" role="status" aria-atomic="true">
+        {creators.length ? `인플루언서 ${creators.length}명 표시` : ""}
+      </p>
     </section>
   );
 }

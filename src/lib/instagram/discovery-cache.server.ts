@@ -3,16 +3,92 @@ import {
   DISCOVERY_BATCH_LIMIT,
   DISCOVERY_COMPARISON_LIMIT,
   instagramImageUrl,
+  normalizeInstagramHandle,
   type DiscoveryResult,
 } from "./discovery";
-import type { DiscoveryRecentCreator } from "./discovery-gallery";
+import type {
+  DiscoveryGallery,
+  DiscoveryRecentCreator,
+} from "./discovery-gallery";
 
 const MAX_RESULT_BYTES = 1_048_576;
 const MAX_ITEMS = 1_500;
+// Postgres serializes JSONB with extra separators when checking the byte cap.
+const ROSTER_RESULT_BYTES = MAX_RESULT_BYTES - 65_536;
 const GALLERY_CDN_URL =
   "^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])*(cdninstagram[.]com|fbcdn[.]net)/[^[:space:][:cntrl:]]+$";
 const MAX_GALLERY_IMAGE_URL_LENGTH = 4_096;
+const GALLERY_PAGE_SIZE = 12;
 type AnalysisRow = { result: DiscoveryResult; analyzed_at: Date | string };
+type GalleryCursor = { time: string; username: string };
+
+export type DiscoveryAnalysisPublication =
+  { kind: "public"; result: DiscoveryResult } | { kind: "private" };
+
+/** Project only confirmed public Instagram observations, never roster metadata. */
+export function serializeRosterDiscoveryAnalysis(
+  username: string,
+  result: DiscoveryResult,
+): string | null {
+  if (
+    (result.source !== "browser" && result.source !== "api") ||
+    result.username !== username ||
+    result.items.length > MAX_ITEMS
+  )
+    return null;
+  const { profileSample } = result;
+  const safe: DiscoveryResult = {
+    username,
+    source: result.source,
+    name: result.name?.slice(0, 120),
+    avatarUrl: instagramImageUrl(result.avatarUrl),
+    followers: result.followers,
+    following: result.following,
+    mediaCount: result.mediaCount,
+    profileSample: profileSample
+      ? {
+          collected: profileSample.collected,
+          analyzed: profileSample.analyzed,
+          totalApproximate: profileSample.totalApproximate,
+        }
+      : undefined,
+    items: [],
+    reelsUnavailable: result.reelsUnavailable,
+    coverage:
+      result.coverage === "complete" || result.coverage === "partial"
+        ? result.coverage
+        : undefined,
+  };
+  for (const item of result.items) {
+    if (
+      !/^[a-z0-9_-]{1,80}$/i.test(item.id) ||
+      (item.kind !== "post" && item.kind !== "reel")
+    )
+      return null;
+    const path = item.kind === "reel" ? "reel" : "p";
+    const url = `https://www.instagram.com/${path}/${item.id}/`;
+    if (item.url !== url) return null;
+    safe.items.push({
+      id: item.id,
+      kind: item.kind,
+      url,
+      imageUrl: instagramImageUrl(item.imageUrl),
+      title: item.title?.slice(0, 120),
+      likes: item.likes,
+      comments: item.comments,
+      views: item.views,
+    });
+  }
+  const json = JSON.stringify(safe);
+  if (Buffer.byteLength(json, "utf8") <= ROSTER_RESULT_BYTES) return json;
+  // Keep every measured item; only expendable image URLs are omitted for size.
+  const cover = safe.items.find((item) => item.imageUrl !== null);
+  for (const item of safe.items) if (item !== cover) item.imageUrl = null;
+  const compact = JSON.stringify(safe);
+  return Buffer.byteLength(compact, "utf8") <= ROSTER_RESULT_BYTES
+    ? compact
+    : null;
+}
 
 function snapshot(row: AnalysisRow) {
   return {
@@ -89,12 +165,45 @@ export async function readDiscoveryAnalysisConflict(
   };
 }
 
-export async function listRecentDiscoveryCreators(): Promise<
-  DiscoveryRecentCreator[]
-> {
+function parseGalleryCursor(value: string | undefined): GalleryCursor | null {
+  if (value === undefined) return null;
+  const invalidCursor = () =>
+    new Error(
+      "목록을 이어서 불러올 수 없어요. 탐색 페이지를 다시 열어 주세요.",
+    );
+  if (value.length > 160 || !/^[A-Za-z0-9_-]+$/.test(value))
+    throw invalidCursor();
+  let cursor: unknown;
+  try {
+    cursor = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+  } catch {
+    throw invalidCursor();
+  }
+  if (
+    !cursor ||
+    typeof cursor !== "object" ||
+    !("time" in cursor) ||
+    !("username" in cursor) ||
+    typeof cursor.time !== "string" ||
+    typeof cursor.username !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(cursor.time) ||
+    !Number.isFinite(Date.parse(cursor.time)) ||
+    normalizeInstagramHandle(cursor.username) !== cursor.username
+  )
+    throw invalidCursor();
+  return { time: cursor.time, username: cursor.username };
+}
+
+export async function listRecentDiscoveryCreators(
+  cursorValue?: string,
+): Promise<Pick<DiscoveryGallery, "recent" | "nextCursor">> {
+  const cursor = parseGalleryCursor(cursorValue);
   const sql = await getSql();
-  const rows = await sql.query<DiscoveryRecentCreator>(
+  const rows = await sql.query<
+    DiscoveryRecentCreator & { cursor_time: string }
+  >(
     `select recent.username,
+       to_char(recent.analyzed_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_time,
        case when jsonb_typeof(recent.result->'name') = 'string' then
          left(nullif(btrim(recent.result->>'name'), ''), 120)
        end as name,
@@ -114,8 +223,10 @@ export async function listRecentDiscoveryCreators(): Promise<
        select username, result, analyzed_at
        from hypeup_discovery_analysis
        where analyzed_at > now() - interval '24 hours' and result->>'source' in ('api', 'browser')
+         and ($3::timestamptz is null or analyzed_at < $3::timestamptz
+           or (analyzed_at = $3::timestamptz and username > $4::text))
        order by analyzed_at desc nulls last, username
-       limit 12
+       limit $5
      ) as recent
      left join lateral (
        select item->>'imageUrl' as url
@@ -127,15 +238,36 @@ export async function listRecentDiscoveryCreators(): Promise<
        limit 1
      ) as thumbnail on true
      order by recent.analyzed_at desc, recent.username`,
-    [GALLERY_CDN_URL, MAX_GALLERY_IMAGE_URL_LENGTH],
+    [
+      GALLERY_CDN_URL,
+      MAX_GALLERY_IMAGE_URL_LENGTH,
+      cursor?.time ?? null,
+      cursor?.username ?? null,
+      GALLERY_PAGE_SIZE + 1,
+    ],
   );
-  return rows.map(({ username, name, avatarUrl, coverUrl, followers }) => ({
-    username,
-    name: name?.trim() || null,
-    avatarUrl: instagramImageUrl(avatarUrl),
-    coverUrl: instagramImageUrl(coverUrl),
-    followers,
-  }));
+  const tail =
+    rows.length > GALLERY_PAGE_SIZE ? rows[GALLERY_PAGE_SIZE - 1] : null;
+  const recent = rows
+    .slice(0, GALLERY_PAGE_SIZE)
+    .map(({ username, name, avatarUrl, coverUrl, followers }) => ({
+      username,
+      name: name?.trim() || null,
+      avatarUrl: instagramImageUrl(avatarUrl),
+      coverUrl: instagramImageUrl(coverUrl),
+      followers,
+    }));
+  return {
+    recent,
+    nextCursor: tail
+      ? Buffer.from(
+          JSON.stringify({
+            time: tail.cursor_time,
+            username: tail.username,
+          } satisfies GalleryCursor),
+        ).toString("base64url")
+      : null,
+  };
 }
 
 export async function claimDiscoveryAnalysis(
