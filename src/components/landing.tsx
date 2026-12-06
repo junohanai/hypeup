@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import {
   ArrowRight,
+  ArrowUpRight,
   CornerDownRight,
   Instagram,
   MessageCircle,
@@ -53,6 +54,12 @@ export function Landing({ demoMode }: { demoMode: boolean }) {
           <p className="mt-4 text-sm leading-6 text-muted [word-break:keep-all]">
             {copy.applyHint}
           </p>
+          <Link
+            to="/explore"
+            className="mt-4 inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-fg hover:underline"
+          >
+            크리에이터 검색 <ArrowUpRight className="size-4" aria-hidden />
+          </Link>
         </section>
         <AutomationExample />
       </main>

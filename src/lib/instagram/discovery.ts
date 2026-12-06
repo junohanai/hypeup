@@ -1,0 +1,86 @@
+export const DISCOVERY_LIMIT = 24;
+
+export type DiscoveryItem = {
+  id: string;
+  url: string;
+  imageUrl: string | null;
+  title?: string;
+  kind: "post" | "reel";
+  likes: number | null;
+  comments: number | null;
+  views: number | null;
+};
+
+export type DiscoveryResult = {
+  source: "api" | "browser" | "lens";
+  username: string;
+  name?: string;
+  avatarUrl: string | null;
+  lensUsername?: string;
+  followers: number | null;
+  following: number | null;
+  mediaCount: number | null;
+  items: DiscoveryItem[];
+  reelsUnavailable: boolean;
+};
+
+export type DiscoveryResponse =
+  | { ok: true; result: DiscoveryResult }
+  | { ok: false; error: string; username?: string };
+
+export function normalizeInstagramHandle(value: string): string | null {
+  const handle = value.trim().replace(/^@/, "").toLowerCase();
+  return /^[a-z0-9_](?:[a-z0-9_.]{0,28}[a-z0-9_])?$/.test(handle) &&
+    !handle.includes("..")
+    ? handle
+    : null;
+}
+
+export function instagramProfileUrl(handle: string): string {
+  return `https://www.instagram.com/${encodeURIComponent(handle)}/`;
+}
+
+export function instagramImageUrl(
+  value: string | null | undefined,
+): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" &&
+      /(^|\.)(cdninstagram\.com|fbcdn\.net)$/.test(url.hostname)
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+const countNumber = String.raw`[\d][\d,]*(?:\.\d+)?(?:\s*[kmb천만억])?`;
+const multipliers: Record<string, number> = {
+  k: 1_000,
+  m: 1_000_000,
+  b: 1_000_000_000,
+  천: 1_000,
+  만: 10_000,
+  억: 100_000_000,
+};
+
+export function readUiCount(text: string | null | undefined): number | null {
+  const match = /^(\d+(?:,\d{3})*(?:\.\d+)?)\s*([kmb천만억])?$/i.exec(
+    text?.trim() ?? "",
+  );
+  if (!match) return null;
+  const value = Math.round(
+    Number(match[1].replaceAll(",", "")) *
+      (multipliers[match[2]?.toLowerCase()] ?? 1),
+  );
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+export function readLabeledCount(text: string, label: RegExp): number | null {
+  const units = `(?:${label.source})(?![a-z])`;
+  const number = `(${countNumber})(?![\\d.])`;
+  const preceding = new RegExp(`(?:^|[^\\d.,])${number}\\s*${units}`, "i");
+  const following = new RegExp(`${units}\\s*[:：]?\\s*${number}`, "i");
+  return readUiCount(preceding.exec(text)?.[1] ?? following.exec(text)?.[1]);
+}

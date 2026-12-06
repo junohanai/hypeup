@@ -652,6 +652,24 @@ export async function getPublicPage(username: string): Promise<PublicPage | null
   return buildPublicPage(row.user_id, mapPage(row), row.username, row.profile_picture_url);
 }
 
+export async function getPublicPageByInstagramHandle(handle: string): Promise<PublicPage | null> {
+  const sql = await getSql();
+  const [match] = await sql.query<{ username: string }>(
+    `select p.username from hypeup_page p
+     join hypeup_user u on u.id = p.user_id
+     where lower(u.username) = $1 and p.is_public = true
+       and lower(ltrim(trim(p.instagram_handle), '@')) = $1
+       and p.username is not null
+     limit 1`,
+    [handle],
+  );
+  if (!match) return null;
+  const page = await getPublicPage(match.username);
+  return page?.channels.some((channel) => channel.key === "instagram" && channel.handle.trim().replace(/^@/, "").toLowerCase() === handle)
+    ? page
+    : null;
+}
+
 export async function buildPublicPage(
   userId: string,
   page: PageDraft,

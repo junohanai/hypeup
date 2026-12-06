@@ -1,0 +1,60 @@
+.explorer-title {
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.explorer-banner::after {
+  position: absolute;
+  z-index: -1;
+  inset: -75% -26% -92% 30%;
+  content: "";
+  background: conic-gradient(
+    from 45deg,
+    #28271f,
+    #393d24,
+    #788048 29%,
+    #27291c 46%,
+    #333629 73%,
+    #28271f
+  );
+  mask-image: radial-gradient(ellipse, black 24%, transparent 67%);
+  transform: rotate(-16deg);
+}
+
+.explorer-portrait {
+  background: linear-gradient(145deg, #d4df9c, #bad19a 50%, #d9c8a3);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .explorer-rise {
+    animation: explorer-rise 550ms cubic-bezier(0.2, 0.75, 0.29, 1) backwards;
+  }
+
+  .explorer-results {
+    animation-delay: 90ms;
+  }
+
+  .explorer-stats > div {
+    animation: explorer-rise 480ms cubic-bezier(0.2, 0.75, 0.29, 1) backwards;
+  }
+
+  .explorer-stats > div:nth-child(2) {
+    animation-delay: 50ms;
+  }
+  .explorer-stats > div:nth-child(3) {
+    animation-delay: 100ms;
+  }
+  .explorer-stats > div:nth-child(4) {
+    animation-delay: 150ms;
+  }
+}
+
+@keyframes explorer-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

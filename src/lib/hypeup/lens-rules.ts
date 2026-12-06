@@ -14,6 +14,7 @@ export const RESERVED_USERNAMES = new Set([
   "contacts",
   "data-deletion",
   "deals",
+  "explore",
   "i",
   "inbox",
   "inquiries",

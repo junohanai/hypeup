@@ -14,6 +14,7 @@ import { Route as UsernameRouteImport } from './routes/$username'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as ConnectRouteImport } from './routes/connect'
 import { Route as DataDeletionRouteImport } from './routes/data-deletion'
+import { Route as ExploreRouteImport } from './routes/explore'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as UsernameInquiryRouteImport } from './routes/$username_.inquiry'
@@ -70,6 +71,11 @@ const ConnectRoute = ConnectRouteImport.update({
 const DataDeletionRoute = DataDeletionRouteImport.update({
   id: '/data-deletion',
   path: '/data-deletion',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ExploreRoute = ExploreRouteImport.update({
+  id: '/explore',
+  path: '/explore',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PrivacyRoute = PrivacyRouteImport.update({
@@ -244,6 +250,7 @@ export interface FileRoutesByFullPath {
   '/$username': typeof UsernameRoute
   '/connect': typeof ConnectRoute
   '/data-deletion': typeof DataDeletionRoute
+  '/explore': typeof ExploreRoute
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/$username/inquiry': typeof UsernameInquiryRoute
@@ -283,6 +290,7 @@ export interface FileRoutesByTo {
   '/$username': typeof UsernameRoute
   '/connect': typeof ConnectRoute
   '/data-deletion': typeof DataDeletionRoute
+  '/explore': typeof ExploreRoute
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/$username/inquiry': typeof UsernameInquiryRoute
@@ -322,6 +330,7 @@ export interface FileRoutesById {
   '/_app': typeof AppRouteWithChildren
   '/connect': typeof ConnectRoute
   '/data-deletion': typeof DataDeletionRoute
+  '/explore': typeof ExploreRoute
   '/privacy': typeof PrivacyRoute
   '/terms': typeof TermsRoute
   '/$username_/inquiry': typeof UsernameInquiryRoute
@@ -363,6 +372,7 @@ export interface FileRouteTypes {
     | '/$username'
     | '/connect'
     | '/data-deletion'
+    | '/explore'
     | '/privacy'
     | '/terms'
     | '/$username/inquiry'
@@ -402,6 +412,7 @@ export interface FileRouteTypes {
     | '/$username'
     | '/connect'
     | '/data-deletion'
+    | '/explore'
     | '/privacy'
     | '/terms'
     | '/$username/inquiry'
@@ -440,6 +451,7 @@ export interface FileRouteTypes {
     | '/_app'
     | '/connect'
     | '/data-deletion'
+    | '/explore'
     | '/privacy'
     | '/terms'
     | '/$username_/inquiry'
@@ -481,6 +493,7 @@ export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   ConnectRoute: typeof ConnectRoute
   DataDeletionRoute: typeof DataDeletionRoute
+  ExploreRoute: typeof ExploreRoute
   PrivacyRoute: typeof PrivacyRoute
   TermsRoute: typeof TermsRoute
   UsernameInquiryRoute: typeof UsernameInquiryRoute
@@ -533,6 +546,13 @@ declare module '@tanstack/react-router' {
       path: '/data-deletion'
       fullPath: '/data-deletion'
       preLoaderRoute: typeof DataDeletionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/explore': {
+      id: '/explore'
+      path: '/explore'
+      fullPath: '/explore'
+      preLoaderRoute: typeof ExploreRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/privacy': {
@@ -848,6 +868,7 @@ const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   ConnectRoute: ConnectRoute,
   DataDeletionRoute: DataDeletionRoute,
+  ExploreRoute: ExploreRoute,
   PrivacyRoute: PrivacyRoute,
   TermsRoute: TermsRoute,
   UsernameInquiryRoute: UsernameInquiryRoute,

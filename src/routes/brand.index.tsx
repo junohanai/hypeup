@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { Link, createFileRoute, useRouter } from "@tanstack/react-router";
-import { BookmarkMinus, ChevronRight, LogOut } from "lucide-react";
+import {
+  ArrowUpRight,
+  BookmarkMinus,
+  ChevronRight,
+  LogOut,
+} from "lucide-react";
 import { toast } from "sonner";
 import { BrandContractForm } from "@/components/brand-contract-form";
 import { BrandSignIn } from "@/components/brand-sign-in";
@@ -91,7 +96,15 @@ function BrandDashboard() {
       }
     >
       <main className="lens-reveal mx-auto w-full max-w-[1120px] flex-1 px-5 pt-6 pb-12 sm:px-8 sm:pt-10">
-        <PageHeader title="브랜드 대시보드" />
+        <PageHeader
+          title="브랜드 대시보드"
+          action={
+            <Link to="/explore" className="lens-button lens-button-quiet">
+              크리에이터 검색{" "}
+              <ArrowUpRight className="size-4 shrink-0" aria-hidden />
+            </Link>
+          }
+        />
         <div className="lens-panel mb-5 flex min-h-20 items-center gap-3 px-4 py-3 sm:mb-6 sm:px-5">
           <Avatar name={accountName} url={null} />
           <div className="min-w-0">
