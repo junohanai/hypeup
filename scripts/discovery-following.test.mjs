@@ -26,33 +26,93 @@ test("sandbox bundle includes the following collector and bounded configuration"
 const origin = "https://www.instagram.com";
 const row = (name, content = name) =>
   `<li><a href="/${name}/">${content}</a></li>`;
+const styles = `<style>
+  body{font:16px Arial} [role=dialog]{width:300px;margin-top:12px}
+  ul{height:96px;overflow:auto;padding:0} li{height:40px;list-style:none}
+  li a{display:block;line-height:35px} h3{height:42px}
+</style>`;
 const fixture = (
   handle,
   count,
   rows,
-  wall = false,
-  title = "",
+  { wall = false, title = "", verifyChoice = false } = {},
 ) => `<!doctype html><meta charset="utf-8">
-  <style>
-    body{font:16px Arial} [role=dialog]{width:300px;margin-top:12px}
-    ul{height:96px;overflow:auto;padding:0} li{height:40px;list-style:none}
-    li a{display:block;line-height:35px} h3{height:42px}
-  </style>
-  <header><a id="following" href="/${handle}/following/" ${title ? `title="${title}"` : ""}>${count} following</a></header>
+  ${styles}
+  <header>
+    ${verifyChoice ? '<button id="other-count" type="button">99 following</button>' : ""}
+    <a id="following" href="/${handle}/following/" ${title ? `title="${title}"` : ""}>${count} following</a>
+  </header>
   <main><a href="/outside_fixture/">outside_fixture</a></main>
-  <div id="following-dialog" role="dialog" hidden>
-    <h2>Following</h2><ul>${rows}</ul>
+  <div id="following-dialog" role="dialog" aria-labelledby="following-title" hidden>
+    <h2 id="following-title">Following</h2><ul>${rows}</ul>
   </div>
   <script>
+    document.querySelector('#other-count')?.addEventListener('click', () => {
+      window.recordFollowingFixtureEvent('other-count', location.pathname);
+    });
     document.querySelector('#following').addEventListener('click', (event) => {
       event.preventDefault(); history.pushState({}, '', event.currentTarget.href);
       document.querySelector('#following-dialog').hidden = false;
+      ${verifyChoice ? "window.recordFollowingFixtureEvent('native-dialog', location.pathname);" : ""}
     });
     ${wall ? "document.querySelector('ul').addEventListener('scroll', () => { document.body.innerHTML = '<div>Try again later</div>' }, {once:true});" : ""}
   </script>`;
 
+const relationshipControls = `
+  <button type="button" data-relationship-action aria-haspopup="dialog">Following</button>
+  <button type="button" data-relationship-action>Unfollow</button>
+`;
+const observeRelationshipControls = `
+  document.querySelectorAll('[data-relationship-action]').forEach((button) => {
+    button.addEventListener('click', () => {
+      window.recordFollowingFixtureEvent('relationship-action', location.pathname);
+    });
+  });
+`;
+
+// Current profile UI may use a fragment to open the actual list in place.
+const fragmentFixture = (rows) => `<!doctype html><meta charset="utf-8">
+  ${styles}
+  <header>${relationshipControls}</header>
+  <main>
+    <section aria-label="Profile counts">
+      <a id="following" href="#" aria-label="5 following"><span title="5">5</span> following</a>
+    </section>
+  </main>
+  <div id="following-dialog" role="dialog" aria-labelledby="following-title" hidden>
+    <h2 id="following-title">Following</h2>
+    <p id="loading" role="status">Loading</p>
+    <ul id="accounts" aria-busy="true"></ul>
+  </div>
+  <script>
+    ${observeRelationshipControls}
+    const accounts = document.querySelector('#accounts');
+    document.querySelector('#following').addEventListener('click', (event) => {
+      event.preventDefault();
+      document.querySelector('#following-dialog').hidden = false;
+      window.recordFollowingFixtureEvent('fragment-dialog', location.pathname);
+      setTimeout(() => {
+        accounts.innerHTML = ${JSON.stringify(rows)};
+        accounts.removeAttribute('aria-busy');
+        document.querySelector('#loading').hidden = true;
+        window.recordFollowingFixtureEvent('fragment-rows', location.pathname);
+      }, 1100);
+    });
+    accounts.addEventListener('scroll', () => {
+      if (accounts.scrollTop > 0)
+        window.recordFollowingFixtureEvent('fragment-scroll', location.pathname);
+    }, {once:true});
+  </script>`;
+
+const relationshipOnlyFixture = `<!doctype html><meta charset="utf-8">
+  <header>
+    <p>1,234 followers</p>
+    ${relationshipControls}
+  </header>
+  <script>${observeRelationshipControls}</script>`;
+
 test(
-  "following reads only visible profile links from the ordinary dialog and honors its walls",
+  "following handles native and delayed in-place dialogs without touching relationship controls or access walls",
   {
     skip:
       process.env.LENS_TEST_BROWSER !== "1" &&
@@ -85,15 +145,22 @@ test(
     const fixtures = new Map([
       [
         "/fixture_complete/",
-        { body: fixture("fixture_complete", "5", completeRows, false, "5") },
+        {
+          body: fixture("fixture_complete", "5", completeRows, {
+            title: "5",
+            verifyChoice: true,
+          }),
+        },
       ],
+      ["/fixture_fragment/", { body: fragmentFixture(completeRows) }],
+      ["/fixture_relationship_only/", { body: relationshipOnlyFixture }],
       [
         "/fixture_partial/",
         { body: fixture("fixture_partial", "1.2K", partialRows) },
       ],
       [
         "/fixture_lock/",
-        { body: fixture("fixture_lock", "9", completeRows, true) },
+        { body: fixture("fixture_lock", "9", completeRows, { wall: true }) },
       ],
       [
         "/fixture_private/",
@@ -125,6 +192,11 @@ test(
         viewport: { width: 620, height: 480 },
         serviceWorkers: "block",
       });
+      const events = [];
+      await context.exposeFunction(
+        "recordFollowingFixtureEvent",
+        (name, path) => events.push([name, path]),
+      );
       const visited = [];
       const rejected = [];
       await context.route("**/*", async (route) => {
@@ -150,6 +222,14 @@ test(
         { handles: all, total: 5, complete: true },
       );
       assert.deepEqual(
+        await readDiscoveryFollowing(context, "fixture_fragment", 6_000),
+        { handles: all, total: 5, complete: true },
+      );
+      await assert.rejects(
+        readDiscoveryFollowing(context, "fixture_relationship_only", 6_000),
+        { status: "unavailable" },
+      );
+      assert.deepEqual(
         await readDiscoveryFollowing(context, "fixture_partial", 5_000),
         { handles: all.slice(0, 2), total: null, complete: false },
       );
@@ -157,6 +237,12 @@ test(
         readDiscoveryFollowing(context, "fixture_lock", 5_000),
         { status: "restricted" },
       );
+      assert.deepEqual(events, [
+        ["native-dialog", "/fixture_complete/following/"],
+        ["fragment-dialog", "/fixture_fragment/"],
+        ["fragment-rows", "/fixture_fragment/"],
+        ["fragment-scroll", "/fixture_fragment/"],
+      ]);
       await assert.rejects(
         readDiscoveryFollowing(context, "fixture_private", 5_000),
         { status: "private" },

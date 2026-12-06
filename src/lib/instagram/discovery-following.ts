@@ -15,6 +15,11 @@ export type DiscoveryFollowing = {
 
 const followingLabel = /following|팔로잉/i;
 const followingTitle = /^(?:following|팔로잉)$/i;
+const followingAmount = String.raw`\d+(?:,\d{3})*(?:\.\d+)?(?:\s*[kmb천만억])?`;
+const followingControlName = new RegExp(
+  String.raw`^(?:${followingAmount}\s*following|following\s*[:：]?\s*${followingAmount}|${followingAmount}(?:\s*명)?\s*팔로잉|팔로잉\s*[:：]?\s*${followingAmount}(?:\s*명)?)$`,
+  "i",
+);
 const explicitEmptyList =
   /^(?:not following anyone(?: yet)?|no accounts followed(?: yet)?|팔로잉하는 계정이 없습니다|아직 팔로잉하는 계정이 없어요)[.!]?$/i;
 const reservedPaths = [
@@ -271,20 +276,36 @@ export async function readDiscoveryFollowing(
       followingUrl.href,
       followingUrl.href.slice(0, -1),
     ];
-    const link = page
-      .locator(
-        hrefs
-          .map((href) => `header a[href=${JSON.stringify(href)}]:visible`)
-          .join(", "),
-      )
-      .first();
-    await link
+    const exactLink = page.locator(
+      hrefs
+        .map((href) => `header a[href=${JSON.stringify(href)}]:visible`)
+        .join(", "),
+    );
+    // Instagram also renders the count as a modal control/fragment link. A
+    // bare "Following" button is a relationship action, never a list entry.
+    const namedControls = (scope: Page | Locator) =>
+      scope
+        .getByRole("link", { name: followingControlName })
+        .or(scope.getByRole("button", { name: followingControlName }))
+        .filter({ visible: true });
+    const headerControl = namedControls(page.locator("header"));
+    const anyProfileControl = namedControls(page);
+    await exactLink
+      .or(anyProfileControl)
+      .first()
       .waitFor({ state: "visible", timeout: timeLeft(deadline, 3_500) })
       .catch(async (error: unknown) => {
         if (!isTimeout(error)) throw error;
         await guard();
         throw new InstagramPageUnavailable("unavailable");
       });
+    const link = (await exactLink.count())
+      ? exactLink.first()
+      : (await headerControl.count())
+        ? headerControl
+        : anyProfileControl;
+    if ((await link.count()) !== 1)
+      throw new InstagramPageUnavailable("unavailable");
     const label = await link.evaluate(
       (anchor) => ({
         title:
@@ -292,16 +313,30 @@ export async function readDiscoveryFollowing(
           anchor.getAttribute("title") ??
           "",
         text: (anchor as HTMLElement).innerText,
+        aria: anchor.getAttribute("aria-label") ?? "",
+        href: anchor instanceof HTMLAnchorElement ? anchor.href : "",
       }),
       undefined,
       { timeout: timeLeft(deadline, 750) },
     );
-    const exact = [label.title, label.text]
+    if (label.href) {
+      const destination = new URL(label.href, profile);
+      if (
+        destination.origin !== profile.origin ||
+        ![profile.pathname, followingUrl.pathname].some(
+          (path) =>
+            path.replace(/\/$/, "") === destination.pathname.replace(/\/$/, ""),
+        )
+      )
+        throw new InstagramPageUnavailable("unavailable");
+    }
+    const exact = [label.title, label.text, label.aria]
       .map((text) =>
         readLabeledCountSample(`${text} following`, followingLabel),
       )
       .find((entry) => entry && !entry.approximate);
     const total = exact?.count ?? null;
+    await guard();
     if (total === 0) return { handles: [], total, complete: true };
 
     await link
@@ -323,6 +358,7 @@ export async function readDiscoveryFollowing(
         throw new InstagramPageUnavailable("unavailable");
       });
     const seen = new Set<string>();
+    const firstRowsDeadline = Math.min(deadline, Date.now() + 4_000);
     let settled = 0;
     let previous = "";
     while (
@@ -351,6 +387,12 @@ export async function readDiscoveryFollowing(
         .some((line) => explicitEmptyList.test(line));
       if (total === null && seen.size === 0 && explicitEmpty)
         return { handles: [], total: 0, complete: true };
+      if (!seen.size && !explicitEmpty && Date.now() < firstRowsDeadline) {
+        // The dialog shell can render before the list. Keep checking access
+        // walls while its first rows hydrate, before counting idle scrolls.
+        await page.waitForTimeout(timeLeft(firstRowsDeadline, 180));
+        continue;
+      }
       const signature = `${snapshot.position}/${snapshot.height}/${seen.size}`;
       settled = signature === previous ? settled + 1 : 0;
       previous = signature;
