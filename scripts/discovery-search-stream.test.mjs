@@ -31,10 +31,17 @@ test("the Explorer route bounds input and streams only active discovery events",
     ],
   });
   const calls = [];
-  globalThis.__testDiscoveryStream = (username, publish) => {
+  globalThis.__testDiscoveryStream = (username, publish, { refresh }) => {
+    if (username === "cached" && !refresh) {
+      return {
+        ok: true,
+        result: { username },
+        analysis: { analyzedAt: "2026-12-06T00:00:00.000Z", cached: true },
+      };
+    }
     publish({ stage: "profile" });
     return new Promise((resolve, reject) =>
-      calls.push({ username, publish, resolve, reject }),
+      calls.push({ username, publish, resolve, reject, refresh }),
     );
   };
   try {
@@ -79,6 +86,7 @@ test("the Explorer route bounds input and streams only active discovery events",
     });
     const first = calls.shift();
     assert.equal(first.username, "publiccreator");
+    assert.equal(first.refresh, false);
     first.publish({ stage: "collecting", found: 4 });
     assert.deepEqual(await readLine(reader), {
       type: "progress",
@@ -122,11 +130,32 @@ test("the Explorer route bounds input and streams only active discovery events",
     assert.doesNotMatch(failure.response.error, /internal error/);
     assert.equal((await failed.read()).done, true);
 
+    const cached = await search({
+      body: JSON.stringify({ username: "cached" }),
+    });
+    const cachedEvent = JSON.parse(await cached.text());
+    assert.equal(cachedEvent.type, "result");
+    assert.equal(cachedEvent.response.analysis.cached, true);
+    const refreshed = await search({
+      body: JSON.stringify({ username: "cached", refresh: true }),
+    });
+    const freshReader = refreshed.body.getReader();
+    assert.equal((await readLine(freshReader)).type, "progress");
+    const freshCall = calls.shift();
+    assert.equal(freshCall.refresh, true);
+    freshCall.resolve(result);
+    assert.deepEqual(await readLine(freshReader), {
+      type: "result",
+      response: result,
+    });
+
     for (const [input, status] of [
       [{ body, type: "text/plain" }, 415],
       [{ body: '{"username":' }, 400],
       [{ body: '{"username":[[["creator"]]]}' }, 400],
       [{ body: '{"username":"creator","other":{"x":true}}' }, 400],
+      [{ body: '{"username":"creator","refresh":"true"}' }, 400],
+      [{ body: '{"username":"creator","refresh":null}' }, 400],
       [{ body: JSON.stringify({ username: "a".repeat(241) }) }, 400],
       [{ body: " ".repeat(2049) + body }, 413],
     ]) {

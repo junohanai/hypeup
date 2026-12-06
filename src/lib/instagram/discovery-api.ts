@@ -11,6 +11,7 @@ const budget = new Map<string, number>();
 let lastMinute = 0;
 const inputSchema = z.object({
   username: z.string().max(DISCOVERY_QUERY_LENGTH),
+  refresh: z.boolean().optional(),
 });
 const requestSchema = inputSchema.strict();
 
@@ -34,7 +35,7 @@ export function prepareDiscoverySearch(
   request: Request,
   input: unknown,
 ):
-  | { ok: true; username: string }
+  | { ok: true; username: string; refresh: boolean }
   | {
       ok: false;
       status: 400 | 429;
@@ -62,7 +63,7 @@ export function prepareDiscoverySearch(
       },
     };
   }
-  return { ok: true, username };
+  return { ok: true, username, refresh: parsed.data?.refresh ?? false };
 }
 
 export const searchInstagram = createServerFn({ method: "POST" })
@@ -72,5 +73,7 @@ export const searchInstagram = createServerFn({ method: "POST" })
     const entry = prepareDiscoverySearch(getRequest(), data);
     if (!entry.ok) return entry.response;
     const { discoverInstagram } = await import("./discovery.server");
-    return discoverInstagram(entry.username);
+    return discoverInstagram(entry.username, undefined, {
+      refresh: entry.refresh,
+    });
   });

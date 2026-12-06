@@ -1,0 +1,273 @@
+@property --explorer-budget-fill {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+
+.explorer-budget {
+  margin-top: clamp(1.35rem, 4vw, 3rem);
+}
+
+.explorer-budget-heading {
+  margin-bottom: 0.75rem;
+}
+
+.explorer-budget-heading h2 {
+  font-size: clamp(1.3rem, 3.7vw, 2rem);
+  font-weight: 750;
+  line-height: 1.12;
+  letter-spacing: -0.055em;
+}
+
+.explorer-budget-heading p,
+.explorer-budget-note {
+  margin-top: 0.35rem;
+  color: var(--explorer-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+
+.explorer-budget-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--explorer-rule);
+  border-top-color: var(--explorer-ink);
+  background: var(--explorer-sheet);
+}
+
+.explorer-budget-controls {
+  min-width: 0;
+  padding: clamp(0.85rem, 2.6vw, 1.5rem);
+}
+
+.explorer-budget-gauge-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.2rem 0.75rem;
+}
+
+.explorer-budget-gauge-heading label {
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.explorer-budget-amount {
+  font-size: clamp(1.35rem, 4.5vw, 2.25rem);
+  font-weight: 780;
+  line-height: 1;
+  letter-spacing: -0.06em;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-budget-range {
+  --explorer-budget-fill: var(--budget-position, 0%);
+  display: block;
+  width: 100%;
+  height: 2.75rem;
+  margin-top: 0.2rem;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.explorer-budget-range:focus-visible,
+.explorer-budget-field-input:focus-within {
+  outline: 2px solid var(--explorer-ink);
+  outline-offset: 2px;
+}
+
+.explorer-budget-range::-webkit-slider-runnable-track {
+  height: 0.36rem;
+  border-radius: 99px;
+  background: linear-gradient(
+    to right,
+    var(--explorer-ink) var(--explorer-budget-fill),
+    var(--explorer-rule) var(--explorer-budget-fill)
+  );
+}
+
+.explorer-budget-range::-moz-range-track {
+  height: 0.36rem;
+  border-radius: 99px;
+  background: linear-gradient(
+    to right,
+    var(--explorer-ink) var(--explorer-budget-fill),
+    var(--explorer-rule) var(--explorer-budget-fill)
+  );
+}
+
+.explorer-budget-range::-webkit-slider-thumb {
+  width: 1.2rem;
+  height: 1.2rem;
+  margin-top: -0.42rem;
+  appearance: none;
+  border: 2px solid var(--explorer-ink);
+  border-radius: 50%;
+  background: var(--explorer-sheet);
+}
+
+.explorer-budget-range::-moz-range-thumb {
+  width: 1.2rem;
+  height: 1.2rem;
+  border: 2px solid var(--explorer-ink);
+  border-radius: 50%;
+  background: var(--explorer-sheet);
+}
+
+.explorer-budget-scale {
+  position: relative;
+  height: 1rem;
+  margin: -0.22rem 0.55rem 0;
+  color: var(--explorer-muted);
+  font-size: 0.675rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-budget-scale span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.explorer-budget-scale span:first-child {
+  transform: none;
+}
+
+.explorer-budget-scale span:last-child {
+  transform: translateX(-100%);
+}
+
+.explorer-budget-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin-top: 0.85rem;
+}
+
+.explorer-budget-field {
+  min-width: 0;
+}
+
+.explorer-budget-field label {
+  display: block;
+  margin-bottom: 0.25rem;
+  color: var(--explorer-muted);
+  font-size: 0.75rem;
+  font-weight: 650;
+  line-height: 1.3;
+  word-break: keep-all;
+}
+
+.explorer-budget-field-input {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.3rem;
+  padding-inline: 0.65rem;
+  border: 1px solid var(--explorer-rule);
+  border-radius: 0.35rem;
+  background: var(--explorer-sheet);
+}
+
+.explorer-budget-field-input input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.65rem;
+  appearance: textfield;
+  outline: none;
+  font-size: 1rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-budget-field-input input::-webkit-inner-spin-button,
+.explorer-budget-field-input input::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+}
+
+.explorer-budget-field-input span,
+.explorer-budget-field small {
+  color: var(--explorer-muted);
+  font-size: 0.75rem;
+}
+
+.explorer-budget-field small {
+  display: block;
+  margin-top: 0.3rem;
+  line-height: 1.4;
+  word-break: keep-all;
+}
+
+.explorer-budget-estimates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--explorer-rule);
+  background: var(--explorer-paper);
+}
+
+.explorer-budget-estimates > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0.7rem clamp(0.5rem, 2vw, 1rem);
+}
+
+.explorer-budget-estimates > div + div {
+  border-left: 1px solid var(--explorer-rule);
+}
+
+.explorer-budget-estimates dt {
+  color: var(--explorer-muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  word-break: keep-all;
+}
+
+.explorer-budget-estimate-number {
+  margin-top: 0.3rem;
+  font-size: clamp(1rem, 4.2vw, 1.9rem);
+  font-weight: 780;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  letter-spacing: -0.065em;
+  overflow-wrap: anywhere;
+}
+
+.explorer-budget-estimate-number[data-missing="true"] {
+  color: var(--explorer-muted);
+}
+
+.explorer-budget-sample {
+  margin-top: 0.3rem;
+  color: var(--explorer-muted);
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  word-break: keep-all;
+}
+
+.explorer-budget-note {
+  margin-top: 0.55rem;
+}
+
+@media (min-width: 54rem) {
+  .explorer-budget-panel {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.95fr);
+  }
+
+  .explorer-budget-estimates {
+    border-top: 0;
+    border-left: 1px solid var(--explorer-rule);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .explorer-budget-range {
+    transition: --explorer-budget-fill 120ms ease-out;
+  }
+}

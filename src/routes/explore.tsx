@@ -11,8 +11,11 @@ import {
   ArrowRight,
   ArrowUpRight,
   Camera,
+  LoaderCircle,
+  RefreshCw,
   Search,
 } from "lucide-react";
+import { ExplorerBudget } from "@/components/explorer-budget";
 import { LogoMark, Wordmark } from "@/components/logo";
 import { LENS_PUBLIC_ORIGIN } from "@/lib/hypeup/public-origin";
 import { summarizeDiscovery } from "@/lib/instagram/discovery-metrics";
@@ -21,6 +24,7 @@ import {
   DISCOVERY_QUERY_LENGTH,
   instagramProfileUrl,
   normalizeInstagramHandle,
+  type DiscoveryAnalysis,
   type DiscoveryItem,
   type DiscoveryProgress,
   type DiscoveryResponse,
@@ -50,6 +54,14 @@ const percent = new Intl.NumberFormat("ko-KR", {
   style: "percent",
   maximumFractionDigits: 2,
 });
+const analysisDate = new Intl.DateTimeFormat("ko-KR", {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  timeZone: "Asia/Seoul",
+});
 const profileStage = { title: "프로필을 확인하고 있어요", fill: 18 };
 const searchStages = {
   connecting: profileStage,
@@ -64,8 +76,12 @@ function Explore() {
   const [input, setInput] = useState("");
   const [response, setResponse] = useState<DiscoveryResponse | null>(null);
   const [activeSearch, setActiveSearch] = useState<ActiveSearch | null>(null);
+  const [requestKind, setRequestKind] = useState<"search" | "refresh" | null>(
+    null,
+  );
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
-  const busy = activeSearch !== null;
+  const busy = requestKind !== null;
   const hasResult = response?.ok === true;
   const stage = activeSearch ? searchStages[activeSearch.stage] : null;
   const stageTitle = activeSearch?.retrying
@@ -91,12 +107,27 @@ function Explore() {
       });
       return;
     }
+    event.currentTarget.querySelector("input")?.blur();
+    await lookup(username, "search");
+  }
 
+  async function lookup(username: string, kind: "search" | "refresh") {
+    if (request.current) return;
     const controller = new AbortController();
     request.current = controller;
-    event.currentTarget.querySelector("input")?.blur();
-    setResponse(null);
-    setActiveSearch({ stage: "connecting" });
+    setRequestKind(kind);
+    setRefreshError(null);
+    if (kind === "search") setResponse(null);
+
+    function receive(result: DiscoveryResponse) {
+      if (request.current !== controller) return;
+      if (!result.ok && kind === "refresh" && result.reason !== "private") {
+        setRefreshError(result.error);
+      } else {
+        setResponse(result);
+      }
+    }
+
     try {
       const result = await streamDiscoverySearch(
         username,
@@ -109,19 +140,19 @@ function Explore() {
           );
         },
         controller.signal,
+        { refresh: kind === "refresh" },
       );
-      if (request.current === controller) setResponse(result);
+      receive(result);
     } catch {
-      if (request.current === controller) {
-        setResponse({
-          ok: false,
-          username,
-          error: "조회가 지연되고 있어요. 잠시 후 다시 시도해 주세요.",
-        });
-      }
+      receive({
+        ok: false,
+        username,
+        error: "조회가 지연되고 있어요. 잠시 후 다시 시도해 주세요.",
+      });
     } finally {
       if (request.current === controller) {
         request.current = null;
+        setRequestKind(null);
         setActiveSearch(null);
       }
     }
@@ -213,6 +244,11 @@ function Explore() {
           <ExplorerResults
             key={response.result.username}
             result={response.result}
+            analysis={response.analysis}
+            busy={busy}
+            refreshing={requestKind === "refresh"}
+            refreshError={refreshError}
+            onRefresh={() => void lookup(response.result.username, "refresh")}
           />
         ) : null}
       </main>
@@ -369,12 +405,29 @@ function useMetricReveal(count: number) {
   return elapsed;
 }
 
-function ExplorerResults({ result }: { result: DiscoveryResult }) {
+type ReportControls = {
+  analysis?: DiscoveryAnalysis;
+  busy: boolean;
+  refreshing: boolean;
+  refreshError: string | null;
+  onRefresh: () => void;
+};
+
+function ExplorerResults({
+  result,
+  ...controls
+}: { result: DiscoveryResult } & ReportControls) {
   const summary = summarizeDiscovery(result);
 
   return (
     <div className="explorer-results">
-      <DiscoveryReport result={result} summary={summary} />
+      <DiscoveryReport
+        key={controls.analysis?.analyzedAt ?? result.username}
+        result={result}
+        summary={summary}
+        {...controls}
+      />
+      <ExplorerBudget result={result} />
       <ContentDetails result={result} />
     </div>
   );
@@ -383,12 +436,18 @@ function ExplorerResults({ result }: { result: DiscoveryResult }) {
 function DiscoveryReport({
   result,
   summary,
+  analysis,
+  busy,
+  refreshing,
+  refreshError,
+  onRefresh,
 }: {
   result: DiscoveryResult;
   summary: ReturnType<typeof summarizeDiscovery>;
-}) {
+} & ReportControls) {
   const metrics = createOverview(result, summary);
   const elapsed = useMetricReveal(metrics.length);
+  const analyzedAt = analysis ? Date.parse(analysis.analyzedAt) : NaN;
 
   return (
     <section
@@ -397,10 +456,46 @@ function DiscoveryReport({
     >
       <div className="explorer-section-heading">
         <h2 id="explorer-report-title">분석 결과</h2>
+        <button
+          type="button"
+          className="explorer-refresh-button"
+          disabled={busy}
+          aria-busy={refreshing}
+          onClick={onRefresh}
+        >
+          {refreshing ? (
+            <LoaderCircle
+              className="size-4 motion-safe:animate-spin"
+              aria-hidden
+            />
+          ) : (
+            <RefreshCw className="size-4" aria-hidden />
+          )}
+          {refreshing ? "분석 중" : "새로 분석"}
+        </button>
+      </div>
+      <div className="explorer-analysis-meta">
+        <p className="explorer-analysis-time">
+          {analysis && Number.isFinite(analyzedAt) ? (
+            <>
+              <time dateTime={analysis.analyzedAt}>
+                {analysisDate.format(analyzedAt)} 분석
+              </time>
+              {analysis.cached ? (
+                <span className="explorer-analysis-cached">저장된 결과</span>
+              ) : null}
+            </>
+          ) : null}
+        </p>
         <a href="#explorer-content-title" className="explorer-link">
           콘텐츠 보기 <ArrowDown className="size-4" aria-hidden />
         </a>
       </div>
+      {refreshError ? (
+        <p className="explorer-refresh-error" role="status">
+          {refreshError} 이전 분석 결과를 표시하고 있어요.
+        </p>
+      ) : null}
       <div className="explorer-report-panel">
         <ProfilePortrait result={result} />
         <dl className="explorer-kpi-grid">

@@ -19,6 +19,7 @@ export async function streamDiscoverySearch(
   username: string,
   onProgress: DiscoveryProgressListener,
   signal: AbortSignal,
+  options?: { refresh?: boolean },
 ): Promise<DiscoveryResponse> {
   const response = await fetch("/api/explore/search", {
     method: "POST",
@@ -27,7 +28,9 @@ export async function streamDiscoverySearch(
       "content-type": "application/json",
       accept: "application/x-ndjson",
     },
-    body: JSON.stringify({ username }),
+    body: JSON.stringify(
+      options?.refresh ? { username, refresh: true } : { username },
+    ),
     signal,
   });
   const contentType = response.headers

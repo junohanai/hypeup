@@ -335,6 +335,71 @@
   font-size: 0.8125rem;
 }
 
+.explorer-report > .explorer-section-heading {
+  align-items: center;
+  margin-bottom: 0.125rem;
+}
+
+.explorer-refresh-button {
+  display: inline-flex;
+  min-width: 5.75rem;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding-inline: 0.75rem;
+  border: 1px solid var(--explorer-rule);
+  background: var(--explorer-sheet);
+  font-size: 0.8125rem;
+  font-weight: 660;
+}
+
+.explorer-refresh-button:hover:not(:disabled) {
+  border-color: var(--explorer-ink);
+}
+
+.explorer-refresh-button:disabled {
+  color: var(--explorer-muted);
+  cursor: default;
+}
+
+.explorer-analysis-meta,
+.explorer-analysis-time {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.explorer-analysis-meta {
+  justify-content: space-between;
+  gap: 0 0.75rem;
+  margin-bottom: 0.2rem;
+}
+
+.explorer-analysis-time {
+  gap: 0.35rem 0.6rem;
+  color: var(--explorer-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-analysis-cached {
+  padding: 0.14rem 0.43rem;
+  background: #eaeae7;
+  font-size: 0.68rem;
+  font-weight: 660;
+}
+
+.explorer-refresh-error {
+  margin-bottom: 0.75rem;
+  padding: 0.6rem 0.8rem;
+  border-left: 2px solid var(--explorer-ink);
+  background: var(--explorer-sheet);
+  color: var(--explorer-muted);
+  font-size: 0.8125rem;
+  word-break: keep-all;
+}
+
 .explorer-report-panel {
   border: 1px solid var(--explorer-rule);
   background: var(--explorer-sheet);

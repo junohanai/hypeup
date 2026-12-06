@@ -1,4 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { env } from "@/lib/env.server";
+import {
+  claimDiscoveryAnalysis,
+  readDiscoveryAnalysis,
+  releaseDiscoveryAnalysis,
+  saveDiscoveryAnalysis,
+} from "./discovery-cache.server";
 import {
   instagramImageUrl,
   type DiscoveryItem,
@@ -147,7 +154,7 @@ async function discoverThroughApi(
 }
 
 type PendingSearch = {
-  result: Promise<DiscoveryResponse>;
+  result: Promise<DiscoveryResponse | null>;
   listeners: Set<DiscoveryProgressListener>;
   latest?: DiscoveryProgress;
 };
@@ -194,7 +201,12 @@ async function resolveDiscovery(
         if (outcome && "result" in outcome)
           return { ok: true, result: outcome.result };
         if (outcome && "outcome" in outcome && outcome.outcome === "private") {
-          return { ok: false, username, error: browserErrors.private };
+          return {
+            ok: false,
+            username,
+            error: browserErrors.private,
+            reason: "private",
+          };
         }
         browserError =
           outcome?.state === "restricted"
@@ -213,7 +225,12 @@ async function resolveDiscovery(
         } catch (error) {
           if (!(error instanceof InstagramPageUnavailable)) throw error;
           if (error.status === "private") {
-            return { ok: false, username, error: browserErrors.private };
+            return {
+              ok: false,
+              username,
+              error: browserErrors.private,
+              reason: "private",
+            };
           }
           browserError = browserErrors[error.status];
         }
@@ -253,13 +270,52 @@ async function resolveDiscovery(
   };
 }
 
-export function discoverInstagram(
+function busySearch(username: string): DiscoveryResponse {
+  return {
+    ok: false,
+    username,
+    error: "다른 조회가 진행 중이에요. 잠시 후 다시 시도해 주세요.",
+  };
+}
+
+async function cachedSearch(
+  username: string,
+): Promise<DiscoveryResponse | null> {
+  const cached = await readDiscoveryAnalysis(username).catch(() => null);
+  return cached
+    ? {
+        ok: true,
+        result: cached.result,
+        analysis: { analyzedAt: cached.analyzedAt, cached: true },
+      }
+    : null;
+}
+
+async function pendingResult(
+  result: PendingSearch["result"],
+  username: string,
+  refresh: boolean,
+): Promise<DiscoveryResponse> {
+  return (
+    (await result) ??
+    (refresh ? null : await cachedSearch(username)) ??
+    busySearch(username)
+  );
+}
+
+export async function discoverInstagram(
   username: string,
   onProgress?: DiscoveryProgressListener,
+  { refresh = false }: { refresh?: boolean } = {},
 ): Promise<DiscoveryResponse> {
+  if (!refresh) {
+    const cached = await cachedSearch(username);
+    if (cached) return cached;
+  }
   const existing = pending.get(username);
   if (existing) {
-    if (!onProgress) return existing.result;
+    const response = pendingResult(existing.result, username, refresh);
+    if (!onProgress) return response;
     if (existing.latest) {
       try {
         onProgress(existing.latest);
@@ -268,14 +324,10 @@ export function discoverInstagram(
       }
     }
     existing.listeners.add(onProgress);
-    return existing.result.finally(() => existing.listeners.delete(onProgress));
+    return response.finally(() => existing.listeners.delete(onProgress));
   }
   if (pending.size >= (browserLookupEnabled() ? 1 : 2)) {
-    return Promise.resolve({
-      ok: false,
-      username,
-      error: "다른 조회가 진행 중이에요. 잠시 후 다시 시도해 주세요.",
-    });
+    return busySearch(username);
   }
   const listeners = new Set<DiscoveryProgressListener>(
     onProgress ? [onProgress] : [],
@@ -306,19 +358,52 @@ export function discoverInstagram(
             }
           }
         };
-        publish({ stage: "connecting" });
-        const response = await resolveDiscovery(
+        const leaseId = randomUUID();
+        const claimed = await claimDiscoveryAnalysis(
           username,
-          publish,
-          Boolean(onProgress),
-        );
-        if (response.ok && search.latest?.stage !== "summarizing") {
-          publish({ stage: "summarizing" });
+          leaseId,
+          refresh,
+        ).catch(() => null);
+        if (claimed === false) return null;
+        let release = claimed === true;
+        let knownPrivate = false;
+        try {
+          publish({ stage: "connecting" });
+          const response = await resolveDiscovery(
+            username,
+            publish,
+            Boolean(onProgress),
+          );
+          if (!response.ok) {
+            knownPrivate = response.reason === "private";
+            return response;
+          }
+          if (search.latest?.stage !== "summarizing")
+            publish({ stage: "summarizing" });
+          const analyzedAt = new Date().toISOString();
+          const savedAt = release
+            ? await saveDiscoveryAnalysis(
+                username,
+                leaseId,
+                response.result,
+              ).catch(() => null)
+            : null;
+          if (savedAt) release = false;
+          return {
+            ...response,
+            analysis: { analyzedAt: savedAt ?? analyzedAt, cached: false },
+          };
+        } finally {
+          if (release)
+            await releaseDiscoveryAnalysis(
+              username,
+              leaseId,
+              knownPrivate,
+            ).catch(() => undefined);
         }
-        return response;
       })
       .finally(() => pending.delete(username)),
   };
   pending.set(username, search);
-  return search.result;
+  return pendingResult(search.result, username, refresh);
 }

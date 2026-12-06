@@ -25,9 +25,14 @@ export type DiscoveryResult = {
   coverage?: "complete" | "partial" | "portfolio";
 };
 
+export type DiscoveryAnalysis = {
+  analyzedAt: string;
+  cached: boolean;
+};
+
 export type DiscoveryResponse =
-  | { ok: true; result: DiscoveryResult }
-  | { ok: false; error: string; username?: string };
+  | { ok: true; result: DiscoveryResult; analysis?: DiscoveryAnalysis }
+  | { ok: false; error: string; username?: string; reason?: "private" };
 
 export type DiscoveryProgress = {
   stage: "connecting" | "profile" | "collecting" | "summarizing";

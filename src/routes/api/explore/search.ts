@@ -121,6 +121,7 @@ export const Route = createFileRoute("/api/explore/search")({
                 const response = await discoverInstagram(
                   entry.username,
                   (progress) => publish({ type: "progress", progress }),
+                  { refresh: entry.refresh },
                 );
                 publish({ type: "result", response });
               } catch {
