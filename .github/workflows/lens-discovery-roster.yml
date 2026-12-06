@@ -1,0 +1,34 @@
+name: Lens roster scheduler
+
+on:
+  schedule:
+    - cron: "4-59/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: lens-discovery-roster-production
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    if: github.repository == 'junohanai/hypeup' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Advance the Lens roster queue
+        shell: bash
+        env:
+          ROSTER_TICK_SECRET: ${{ secrets.LENS_DISCOVERY_BATCH_TICK_SECRET }}
+        run: |
+          if [[ -z "$ROSTER_TICK_SECRET" ]]; then
+            echo "The Lens roster scheduler secret is not configured." >&2
+            exit 1
+          fi
+          response=$(
+            printf 'Authorization: Bearer %s\n' "$ROSTER_TICK_SECRET" |
+              curl --proto '=https' --silent --show-error --fail --max-time 115 \
+                --header @- https://www.lens4u.here/api/cron/discovery-roster
+          )
+          jq -er '.state | select(. == "idle" or . == "processed" or . == "deferred" or . == "paused" or . == "lease_lost")' <<< "$response"
