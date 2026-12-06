@@ -330,7 +330,8 @@
   white-space: nowrap;
 }
 
-.explorer-compare-toggle button[aria-pressed="true"] {
+.explorer-compare-toggle button[aria-pressed="true"],
+.explorer-compare-stat-tabs button[aria-selected="true"] {
   background: var(--explorer-ink);
   color: var(--explorer-sheet);
 }
@@ -371,6 +372,66 @@
   font-size: 0.83rem;
   line-height: 1.47;
   word-break: keep-all;
+}
+
+.explorer-compare-stat-panel {
+  min-width: 0;
+}
+
+.explorer-compare-stat-panel:focus-visible {
+  outline: 2px solid var(--explorer-ink);
+  outline-offset: 3px;
+}
+
+.explorer-compare-chart-filters {
+  margin-top: 0.9rem;
+}
+
+.explorer-compare-statistics-table {
+  width: 100%;
+  margin-top: 0.7rem;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer-compare-statistics-table :where(th, td) {
+  padding: 0.56rem clamp(0.23rem, 1.4vw, 0.75rem);
+  border-top: 1px solid var(--explorer-rule);
+  text-align: right;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.explorer-compare-statistics-table th:first-child {
+  width: 30%;
+  padding-inline-start: 0;
+  text-align: left;
+}
+
+.explorer-compare-statistics-table tr > :last-child {
+  padding-inline-end: 0;
+}
+
+.explorer-compare-statistics-table thead {
+  color: var(--explorer-muted);
+  font-weight: 660;
+}
+
+.explorer-compare-stat-value {
+  font-size: clamp(0.88rem, 2vw, 1.06rem);
+  font-weight: 740;
+}
+
+.explorer-compare-statistics-table
+  td[data-missing="true"]
+  .explorer-compare-stat-value {
+  color: var(--explorer-muted);
+}
+
+.explorer-compare-statistics-table .explorer-compare-sample {
+  margin-top: 0.18rem;
 }
 
 .explorer-compare-bars {

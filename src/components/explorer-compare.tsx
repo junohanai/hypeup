@@ -1,6 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight, Pencil, Plus, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { LogoMark, Wordmark } from "@/components/logo";
 import {
   DISCOVERY_COMPARISON_LIMIT,
@@ -33,9 +40,29 @@ const kinds = [
   { key: "post", label: "게시물" },
   { key: "reel", label: "릴스" },
 ] as const;
+const statistics = [
+  {
+    key: "mean",
+    label: "평균",
+    description: "확인된 수치를 더한 뒤 콘텐츠 수로 나눴어요.",
+  },
+  {
+    key: "median",
+    label: "중앙값",
+    description: "확인된 수치를 크기순으로 놓았을 때 가운데 값이에요.",
+  },
+  {
+    key: "adjustedMean",
+    label: "이상치 제외 평균",
+    description: `지표별로 ${MIN_OUTLIER_SAMPLE}건 이상 확인된 경우에만 이상치를 제외해 평균을 냈어요.`,
+  },
+] as const;
 type MetricKey = (typeof metrics)[number]["key"];
 type ContentKind = (typeof kinds)[number]["key"];
+type Statistic = (typeof statistics)[number];
+type StatisticKey = Statistic["key"];
 type Performance = ReturnType<typeof summarizeDiscoveryPerformance>;
+type Distribution = Performance["metrics"][MetricKey];
 
 type Job =
   | { state: "queued" }
@@ -125,6 +152,7 @@ export function ExplorerCompare({
   const [jobs, setJobs] = useState(() => new Map<string, Job>());
   const [metric, setMetric] = useState<MetricKey>("likes");
   const [kind, setKind] = useState<ContentKind>("all");
+  const [statisticKey, setStatisticKey] = useState<StatisticKey>("median");
   const active = useRef<{
     selection: string;
     controller: AbortController;
@@ -315,6 +343,7 @@ export function ExplorerCompare({
       })
     : undefined;
   const metricLabel = metrics.find(({ key }) => key === metric)!.label;
+  const statistic = statistics.find(({ key }) => key === statisticKey)!;
 
   return (
     <div className="creator-explorer explorer-compare min-h-dvh">
@@ -498,22 +527,7 @@ export function ExplorerCompare({
               </span>
             </div>
             <div className="explorer-compare-filters">
-              <div
-                className="explorer-compare-toggle"
-                role="group"
-                aria-label="성과 지표"
-              >
-                {metrics.map(({ key, label }) => (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-pressed={metric === key}
-                    onClick={() => setMetric(key)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <StatisticTabs value={statisticKey} onChange={setStatisticKey} />
               <div
                 className="explorer-compare-toggle explorer-compare-toggle-kind"
                 role="group"
@@ -531,17 +545,46 @@ export function ExplorerCompare({
                 ))}
               </div>
             </div>
-            <div className="explorer-compare-charts">
-              <MedianChart
-                accounts={measured}
-                metric={metric}
-                label={metricLabel}
-              />
-              <QuartileChart
-                accounts={measured}
-                metric={metric}
-                label={metricLabel}
-              />
+            <div
+              id="explorer-compare-stat-panel"
+              className="explorer-compare-stat-panel"
+              role="tabpanel"
+              aria-labelledby={`explorer-compare-stat-${statisticKey}`}
+              data-statistic={statisticKey}
+              tabIndex={0}
+            >
+              <StatisticTable accounts={measured} statistic={statistic} />
+              <div className="explorer-compare-filters explorer-compare-chart-filters">
+                <div
+                  className="explorer-compare-toggle"
+                  role="group"
+                  aria-label="성과 지표"
+                >
+                  {metrics.map(({ key, label }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={metric === key}
+                      onClick={() => setMetric(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="explorer-compare-charts">
+                <StatisticChart
+                  accounts={measured}
+                  metric={metric}
+                  label={metricLabel}
+                  statistic={statistic}
+                />
+                <QuartileChart
+                  accounts={measured}
+                  metric={metric}
+                  label={metricLabel}
+                />
+              </div>
             </div>
             <AudienceComparison accounts={measured} />
           </section>
@@ -625,34 +668,177 @@ function AccountCard({
   );
 }
 
-function MedianChart({
+function StatisticTabs({
+  value,
+  onChange,
+}: {
+  value: StatisticKey;
+  onChange: (key: StatisticKey) => void;
+}) {
+  function moveTabFocus(event: KeyboardEvent<HTMLDivElement>) {
+    const current = statistics.findIndex(({ key }) => key === value);
+    const last = statistics.length - 1;
+    let next: number;
+    switch (event.key) {
+      case "ArrowLeft":
+        next = current === 0 ? last : current - 1;
+        break;
+      case "ArrowRight":
+        next = current === last ? 0 : current + 1;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = last;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    onChange(statistics[next].key);
+    event.currentTarget
+      .querySelectorAll<HTMLButtonElement>('[role="tab"]')
+      [next]?.focus();
+  }
+
+  return (
+    <div
+      className="explorer-compare-toggle explorer-compare-stat-tabs"
+      role="tablist"
+      aria-label="집계 기준"
+      onKeyDown={moveTabFocus}
+    >
+      {statistics.map(({ key, label }) => (
+        <button
+          key={key}
+          id={`explorer-compare-stat-${key}`}
+          type="button"
+          role="tab"
+          aria-selected={value === key}
+          aria-controls="explorer-compare-stat-panel"
+          tabIndex={value === key ? 0 : -1}
+          onClick={() => onChange(key)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function observedSample(distribution: Distribution, key: StatisticKey) {
+  const { sample, excluded, adjustedMean } = distribution;
+  if (!sample) return "확인된 수치 없음";
+  if (key === "adjustedMean") {
+    if (sample < MIN_OUTLIER_SAMPLE)
+      return `${sample}건 확인 · 최소 ${MIN_OUTLIER_SAMPLE}건 필요`;
+    if (adjustedMean === null) return "계산된 수치 없음";
+    return excluded
+      ? `${count.format(sample - excluded)}건 사용 · ${count.format(excluded)}건 제외`
+      : `${count.format(sample)}건 기준 · 제외 없음`;
+  }
+  return `${count.format(sample)}건 기준${sample < MIN_OUTLIER_SAMPLE ? " · 표본 적음" : ""}`;
+}
+
+function StatisticTable({
+  accounts,
+  statistic,
+}: {
+  accounts: MeasuredAccount[];
+  statistic: Statistic;
+}) {
+  return (
+    <section
+      className="explorer-compare-chart explorer-compare-statistics"
+      aria-labelledby="explorer-compare-statistics-title"
+    >
+      <h3 id="explorer-compare-statistics-title">
+        계정별 콘텐츠당 {statistic.label}
+      </h3>
+      <p className="explorer-compare-chart-note">{statistic.description}</p>
+      <table className="explorer-compare-statistics-table">
+        <caption className="sr-only">
+          계정별 좋아요, 댓글, 조회수 {statistic.label}
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">계정</th>
+            {metrics.map(({ key, label }) => (
+              <th key={key} scope="col">
+                {label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {accounts.map((account) => (
+            <tr key={account.username} data-account={account.letter}>
+              <th scope="row">
+                <span className="explorer-compare-chart-name">
+                  <span className="explorer-compare-letter">
+                    {account.letter}
+                  </span>
+                  <span title={accountName(account)}>
+                    {accountName(account)}
+                  </span>
+                </span>
+              </th>
+              {metrics.map(({ key }) => {
+                const distribution = account.performance.metrics[key];
+                return (
+                  <td
+                    key={key}
+                    data-metric={key}
+                    data-missing={distribution[statistic.key] === null}
+                  >
+                    <strong className="explorer-compare-stat-value">
+                      {displayNumber(distribution[statistic.key])}
+                    </strong>
+                    <span className="explorer-compare-sample">
+                      {observedSample(distribution, statistic.key)}
+                    </span>
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function StatisticChart({
   accounts,
   metric,
   label,
+  statistic,
 }: {
   accounts: MeasuredAccount[];
   metric: MetricKey;
   label: string;
+  statistic: Statistic;
 }) {
-  const maximum = Math.max(
-    1,
-    ...accounts.map(
-      (account) => account.performance.metrics[metric].median ?? 0,
-    ),
-  );
+  const maximum =
+    Math.max(
+      ...accounts.map(
+        (account) => account.performance.metrics[metric][statistic.key] ?? 0,
+      ),
+    ) || 1;
   return (
     <section
       className="explorer-compare-chart"
-      aria-labelledby="explorer-compare-median"
+      aria-labelledby="explorer-compare-stat-chart"
     >
-      <h3 id="explorer-compare-median">콘텐츠당 {label} 중앙값</h3>
-      <p className="explorer-compare-chart-note">
-        수치를 크기순으로 놓았을 때 가운데 값이에요.
-      </p>
+      <h3 id="explorer-compare-stat-chart">
+        콘텐츠당 {label} {statistic.label}
+      </h3>
+      <p className="explorer-compare-chart-note">{statistic.description}</p>
       <ul className="explorer-compare-bars">
         {accounts.map((account) => {
-          const { median, mean, sample, adjustedMean, excluded } =
-            account.performance.metrics[metric];
+          const distribution = account.performance.metrics[metric];
+          const value = distribution[statistic.key];
           return (
             <li
               className="explorer-compare-bar"
@@ -668,26 +854,18 @@ function MedianChart({
                     {accountName(account)}
                   </span>
                 </span>
-                <strong>{displayNumber(median)}</strong>
+                <strong>{displayNumber(value)}</strong>
               </div>
               <div className="explorer-compare-bar-track" aria-hidden="true">
                 <span
                   style={{
-                    width: `${median !== null ? (median / maximum) * 100 : 0}%`,
+                    width: `${value !== null ? (value / maximum) * 100 : 0}%`,
                   }}
                 />
               </div>
               <span className="explorer-compare-sample">
-                {sample
-                  ? `${count.format(sample)}건 확인${sample < MIN_OUTLIER_SAMPLE ? " · 표본 적음" : ""} · 평균 ${displayNumber(mean)}`
-                  : "확인된 수치 없음"}
+                {observedSample(distribution, statistic.key)}
               </span>
-              {excluded > 0 && adjustedMean !== null ? (
-                <span className="explorer-compare-sample">
-                  이상치 {displayNumber(excluded)}건 제외 · 평균{" "}
-                  {displayNumber(adjustedMean)}
-                </span>
-              ) : null}
             </li>
           );
         })}

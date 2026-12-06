@@ -15,6 +15,11 @@ function measure(values: (number | null)[]) {
   return { total: measured ? total : null, measured };
 }
 
+function unmeasuredStatus(collected: number, measured: number) {
+  const unmeasured = collected - measured;
+  return { unmeasured, share: collected ? unmeasured / collected : null };
+}
+
 export function summarizeDiscovery(result: DiscoveryResult) {
   const posts = result.items;
   const likes = measure(posts.map((post) => post.likes));
@@ -43,5 +48,15 @@ export function summarizeDiscovery(result: DiscoveryResult) {
     totalReactions: reactions.total,
     coverage:
       result.coverage ?? (result.source === "lens" ? "portfolio" : "partial"),
+    transparency:
+      result.source === "lens"
+        ? null
+        : {
+            profilePosts: validCount(result.mediaCount)
+              ? result.mediaCount
+              : null,
+            likes: unmeasuredStatus(posts.length, likes.measured),
+            comments: unmeasuredStatus(posts.length, comments.measured),
+          },
   };
 }

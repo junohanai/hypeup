@@ -522,9 +522,76 @@ function ExplorerResults({
         summary={summary}
         {...controls}
       />
+      <DiscoveryTransparency summary={summary} />
       <ExplorerPerformance result={result} />
       <ContentDetails result={result} />
     </div>
+  );
+}
+
+function DiscoveryTransparency({
+  summary,
+}: {
+  summary: ReturnType<typeof summarizeDiscovery>;
+}) {
+  const { transparency, collected } = summary;
+  if (!transparency) return null;
+
+  const metrics = [
+    ["likes", "좋아요 수 미확인"],
+    ["comments", "댓글 수 미확인"],
+  ] as const;
+
+  return (
+    <section
+      id="explorer-transparency"
+      className="explorer-transparency"
+      aria-labelledby="explorer-transparency-title"
+    >
+      <div className="explorer-section-heading">
+        <h2 id="explorer-transparency-title">인플루언서 투명성</h2>
+        <p>
+          {transparency.profilePosts !== null
+            ? `프로필 게시물 ${integer.format(transparency.profilePosts)}개 · `
+            : ""}
+          분석한 콘텐츠 {integer.format(collected)}개
+        </p>
+      </div>
+      <dl className="explorer-transparency-grid">
+        {metrics.map(([key, label]) => {
+          const { share, unmeasured } = transparency[key];
+          return (
+            <div
+              key={key}
+              data-metric={key}
+              className="explorer-transparency-stat"
+            >
+              <dt>{label}</dt>
+              <dd>
+                <div className="explorer-transparency-reading">
+                  <strong aria-hidden={share === null}>
+                    {share === null ? "—" : formatReactionRate(share)}
+                  </strong>
+                  <span>
+                    {collected
+                      ? `${integer.format(collected)}개 중 ${integer.format(unmeasured)}개`
+                      : "확인한 콘텐츠 없음"}
+                  </span>
+                </div>
+                {share !== null ? (
+                  <div className="explorer-transparency-track" aria-hidden>
+                    <span style={{ width: `${share * 100}%` }} />
+                  </div>
+                ) : null}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+      <p className="explorer-coverage">
+        수집 누락과 수치 숨김은 구분할 수 없어요.
+      </p>
+    </section>
   );
 }
 
