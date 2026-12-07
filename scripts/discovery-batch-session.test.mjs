@@ -35,9 +35,10 @@ function sandbox(value, overrides = {}) {
   return { persistent: true, currentSession: () => value, ...overrides };
 }
 
-function provider(before, after) {
+function provider(before, after, readinessReads = []) {
   const calls = [];
   const signal = new AbortController().signal;
+  let readIndex = 0;
   return {
     calls,
     signal,
@@ -45,6 +46,11 @@ function provider(before, after) {
       assert.equal(passedSignal, signal);
       calls.push(resume);
       assert.ok(resume ? after : before, "unexpected session resume");
+      if (!resume && calls.includes(true)) {
+        return readinessReads.length
+          ? readinessReads[Math.min(readIndex++, readinessReads.length - 1)]
+          : after;
+      }
       return resume ? after : before;
     },
   };
@@ -89,7 +95,7 @@ test("batch session rollover reuses only its private timeout snapshot", async (t
           await prepareDiscoveryBatchSession(get, signal, offlineRecovery),
           { state: "ready", session: restored },
         );
-        assert.deepEqual(calls, [false, true]);
+        assert.deepEqual(calls, [false, true, false]);
       }
     });
 
@@ -115,7 +121,27 @@ test("batch session rollover reuses only its private timeout snapshot", async (t
       }
     });
 
-    await t.test("refuses a viewer that appeared during the resume", async () => {
+    await t.test("ignores a bootstrap route only when an independent read confirms the resumed VM is private", async () => {
+      const details = {
+        sessionId: "session_restored_fixture",
+        sourceSnapshotId: savedSnapshot,
+      };
+      const restored = session(details);
+      const { calls, get, signal } = provider(
+        sandbox(timedOutSession(), { currentSnapshotId: savedSnapshot }),
+        sandbox(session({ ...details, routes: [{ port: 8080 }] })),
+        [sandbox(restored)],
+      );
+      assert.deepEqual(
+        await prepareDiscoveryBatchSession(get, signal, false, {
+          wait: async () => {},
+        }),
+        { state: "ready", session: restored },
+      );
+      assert.deepEqual(calls, [false, true, false]);
+    });
+
+    await t.test("refuses a viewer confirmed by an independent read after resume", async () => {
       const published = session({
         sessionId: "session_reconfigured_fixture",
         sourceSnapshotId: savedSnapshot,
@@ -128,26 +154,114 @@ test("batch session rollover reuses only its private timeout snapshot", async (t
       assert.deepEqual(await prepareDiscoveryBatchSession(get, signal), {
         state: "unavailable",
       });
-      assert.deepEqual(calls, [false, true]);
+      assert.deepEqual(calls, [false, true, false]);
     });
 
-    await t.test("rejects resume without a new session using the selected snapshot", async () => {
-      for (const restored of [
-        session({
-          sessionId: "session_wrong_snapshot_fixture",
-          sourceSnapshotId: "snap_other_fixture",
+    await t.test("rejects a restored session with a mismatched snapshot", async () => {
+      const restored = session({
+        sessionId: "session_wrong_snapshot_fixture",
+        sourceSnapshotId: "snap_other_fixture",
+      });
+      const { calls, get, signal } = provider(
+        sandbox(timedOutSession(), { currentSnapshotId: savedSnapshot }),
+        sandbox(restored),
+      );
+      assert.deepEqual(await prepareDiscoveryBatchSession(get, signal), {
+        state: "unavailable",
+      });
+      assert.deepEqual(calls, [false, true, false]);
+    });
+
+    await t.test("never uses the old session even if metadata still points to it after resume", async () => {
+      const old = sandbox(timedOutSession(), {
+        currentSnapshotId: savedSnapshot,
+      });
+      const { calls, get, signal } = provider(old, old);
+      assert.deepEqual(
+        await prepareDiscoveryBatchSession(get, signal, false, {
+          wait: async () => {},
         }),
-        session({ sessionId: "session_no_snapshot_fixture" }),
-        session({ sourceSnapshotId: savedSnapshot }),
+        { state: "rollover" },
+      );
+      assert.deepEqual(calls.slice(0, 2), [false, true]);
+      assert.ok(calls.length > 2 && calls.length < 20);
+      assert.ok(calls.slice(2).every((resume) => !resume));
+    });
+
+    await t.test("waits for the same restore to report ready and confirm its snapshot", async () => {
+      const initial = sandbox(timedOutSession(), {
+        currentSnapshotId: savedSnapshot,
+      });
+      const details = {
+        sessionId: "session_booting_fixture",
+        sourceSnapshotId: savedSnapshot,
+      };
+      const restored = session(details);
+      for (const firstRead of [
+        session({ ...details, status: "pending" }),
+        session({ ...details, sourceSnapshotId: undefined }),
       ]) {
-        const { calls, get, signal } = provider(
-          sandbox(timedOutSession(), { currentSnapshotId: savedSnapshot }),
+        const { calls, get, signal } = provider(initial, sandbox(firstRead), [
+          sandbox(firstRead),
           sandbox(restored),
+        ]);
+        const waits = [];
+        assert.deepEqual(
+          await prepareDiscoveryBatchSession(get, signal, false, {
+            wait: async (passedSignal) => waits.push(passedSignal),
+          }),
+          { state: "ready", session: restored },
         );
-        assert.deepEqual(await prepareDiscoveryBatchSession(get, signal), {
-          state: "unavailable",
-        });
-        assert.deepEqual(calls, [false, true]);
+        assert.deepEqual(waits, [signal]);
+        assert.deepEqual(calls, [false, true, false, false]);
+      }
+    });
+
+    await t.test("bounds the readiness checks and defers instead of marking offline", async () => {
+      const initial = sandbox(timedOutSession(), {
+        currentSnapshotId: savedSnapshot,
+      });
+      const pending = sandbox(
+        session({
+          sessionId: "session_still_booting_fixture",
+          status: "pending",
+        }),
+      );
+      const { calls, get, signal } = provider(initial, pending, [pending]);
+      assert.deepEqual(
+        await prepareDiscoveryBatchSession(get, signal, true, {
+          wait: async () => {},
+        }),
+        { state: "rollover" },
+      );
+      assert.deepEqual(calls.slice(0, 2), [false, true]);
+      assert.ok(calls.length > 2 && calls.length < 20);
+      assert.ok(calls.slice(2).every((resume) => !resume));
+    });
+
+    await t.test("fails closed when a readiness check shows new public ports or the wrong snapshot", async () => {
+      const details = {
+        sessionId: "session_booting_fixture",
+        sourceSnapshotId: savedSnapshot,
+      };
+      const initial = sandbox(timedOutSession(), {
+        currentSnapshotId: savedSnapshot,
+      });
+      const pending = sandbox(session({ ...details, status: "pending" }));
+      for (const invalid of [
+        session({ ...details, routes: [{}] }),
+        session({ ...details, sourceSnapshotId: "snap_other_fixture" }),
+      ]) {
+        const { calls, get, signal } = provider(initial, pending, [
+          sandbox(invalid),
+        ]);
+        assert.deepEqual(
+          await prepareDiscoveryBatchSession(get, signal, false, {
+            wait: async () => {},
+          }),
+          { state: "unavailable" },
+        );
+        assert.deepEqual(calls, [false, true, false]);
       }
     });
 
@@ -205,6 +319,28 @@ test("batch session rollover reuses only its private timeout snapshot", async (t
         state: "unavailable",
       });
       assert.deepEqual(calls, [false]);
+    });
+
+    await t.test("an offline worker can reattach only after the opted-in timeout verifier approves", async () => {
+      const running = session({ sourceSnapshotId: savedSnapshot });
+      const current = sandbox(running, { currentSnapshotId: savedSnapshot });
+      for (const verified of [false, true]) {
+        const { calls, signal, get } = provider(current);
+        const verificationCalls = [];
+        assert.deepEqual(
+          await prepareDiscoveryBatchSession(get, signal, true, {
+            verifyOfflineSession: async (...args) => {
+              verificationCalls.push(args);
+              return verified;
+            },
+          }),
+          verified
+            ? { state: "ready", session: running }
+            : { state: "unavailable" },
+        );
+        assert.deepEqual(verificationCalls, [[current, running, signal]]);
+        assert.deepEqual(calls, [false]);
+      }
     });
 
     await t.test("only the same expiring session classifies an interrupted operation as rollover", async () => {

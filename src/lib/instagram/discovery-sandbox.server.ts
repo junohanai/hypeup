@@ -375,15 +375,38 @@ async function runDiscoveryBrowser(
     acquired = true;
     const signal = AbortSignal.timeout(totalBudgetMs);
     step = "connect";
-    const { Sandbox } = await import("@vercel/sandbox");
+    const { Sandbox, Snapshot } = await import("@vercel/sandbox");
     const openSandbox = (resume: boolean, signal: AbortSignal) =>
       Sandbox.get({ name: config.name, resume, signal });
     let worker: Pick<Session, "writeFiles" | "runCommand">;
     if (scheduledBatch) {
-      const prepared = await prepareDiscoveryBatchSession(
+      const prepared = await prepareDiscoveryBatchSession<Session, InstanceType<typeof Sandbox>>(
         openSandbox,
         signal,
         lease === "offline_recovery",
+        {
+          async verifyOfflineSession(sandbox, session, signal) {
+            // A previous tick can defer while our restored session is booting.
+            // Adopt it only if the snapshot belongs to the preceding timed-out
+            // VM, not just because some browser is already running.
+            const snapshotId = session.sourceSnapshotId;
+            if (!snapshotId || snapshotId !== sandbox.currentSnapshotId)
+              return false;
+            const [snapshot, history] = await Promise.all([
+              Snapshot.get({ snapshotId, signal }),
+              sandbox.listSessions({ limit: 2, sortOrder: "desc", signal }),
+            ]);
+            const [current, previous] = history.sessions;
+            return (
+              snapshot.status === "created" &&
+              current?.id === session.sessionId &&
+              previous?.id === snapshot.sourceSessionId &&
+              previous?.status === "stopped" &&
+              previous.stopReason === "timeout" &&
+              !previous.requestedStopAt
+            );
+          },
+        },
       );
       if (prepared.state === "rollover") {
         sessionRollover = true;

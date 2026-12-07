@@ -1,4 +1,5 @@
 import { APIError } from "@vercel/sandbox";
+import { setTimeout as waitFor } from "node:timers/promises";
 
 type SessionInfo = {
   sessionId: string;
@@ -58,17 +59,32 @@ type PrepareResult<T> =
   | { state: "ready"; session: T }
   | { state: "rollover" | "unavailable" };
 
+type PreparationOptions<T extends SessionInfo, S extends BatchSandbox<T>> = {
+  wait?: (signal: AbortSignal) => Promise<void>;
+  verifyOfflineSession?: (
+    sandbox: S,
+    session: T,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+};
+
+const MAX_READY_CHECKS = 5;
+
 function isSavingSession(error: unknown) {
   const code = error instanceof APIError ? error.json?.error?.code : undefined;
   return code === "sandbox_stopping" || code === "sandbox_snapshotting";
 }
 
-export async function prepareDiscoveryBatchSession<T extends SessionInfo>(
-  get: GetBatchSandbox<T>,
+export async function prepareDiscoveryBatchSession<
+  T extends SessionInfo,
+  S extends BatchSandbox<T>,
+>(
+  get: (resume: boolean, signal: AbortSignal) => Promise<S>,
   signal: AbortSignal,
   offlineRecovery = false,
+  options: PreparationOptions<T, S> = {},
 ): Promise<PrepareResult<T>> {
-  let sandbox: BatchSandbox<T>;
+  let sandbox: S;
   try {
     sandbox = await get(false, signal);
   } catch (error) {
@@ -80,26 +96,67 @@ export async function prepareDiscoveryBatchSession<T extends SessionInfo>(
   const session = sandbox.currentSession();
   const decision = sessionDecision(sandbox, session, Date.now());
   if (decision === "running") {
-    return offlineRecovery
-      ? { state: "unavailable" }
-      : { state: "ready", session };
+    if (
+      offlineRecovery &&
+      !(await options.verifyOfflineSession?.(sandbox, session, signal))
+    )
+      return { state: "unavailable" };
+    return { state: "ready", session };
+  }
+  if (
+    session.status === "pending" &&
+    sandbox.persistent &&
+    !session.requestedStopAt &&
+    !session.routes.length
+  ) {
+    return { state: "rollover" };
   }
   if (decision !== "restorable") return { state: decision };
   const snapshotId = sandbox.currentSnapshotId;
-  let restored: BatchSandbox<T>;
+  let expectedSession: string | undefined;
   try {
-    restored = await get(true, signal);
+    const resumed = (await get(true, signal)).currentSession();
+    if (resumed.sessionId !== session.sessionId)
+      expectedSession = resumed.sessionId;
   } catch (error) {
     if (isSavingSession(error)) return { state: "rollover" };
     throw error;
   }
-  const fresh = restored.currentSession();
-  // Do not use a VM reopened with a different snapshot or a public viewer.
-  return sessionDecision(restored, fresh, Date.now()) === "running" &&
-    fresh.sessionId !== session.sessionId &&
-    fresh.sourceSnapshotId === snapshotId
-    ? { state: "ready", session: fresh }
-    : { state: "unavailable" };
+
+  // Vercel's resume response can report a bootstrap route absent from the
+  // independent read-only session response. Never act on those first routes,
+  // nor touch the session until its actual configuration is confirmed private.
+  for (let attempt = 0; attempt < MAX_READY_CHECKS; attempt++) {
+    if (attempt > 0) {
+      await (options.wait
+        ? options.wait(signal)
+        : waitFor(850, undefined, { signal }));
+    }
+    let checked: S;
+    try {
+      checked = await get(false, signal);
+    } catch (error) {
+      if (isSavingSession(error)) continue;
+      throw error;
+    }
+    const fresh = checked.currentSession();
+    if (!checked.persistent || fresh.routes.length || fresh.requestedStopAt)
+      return { state: "unavailable" };
+    if (fresh.sessionId === session.sessionId) continue;
+    if (expectedSession && fresh.sessionId !== expectedSession)
+      return { state: "unavailable" };
+    expectedSession = fresh.sessionId;
+    if (fresh.sourceSnapshotId && fresh.sourceSnapshotId !== snapshotId)
+      return { state: "unavailable" };
+    if (fresh.status !== "running" && fresh.status !== "pending")
+      return { state: "unavailable" };
+    if (
+      fresh.sourceSnapshotId === snapshotId &&
+      sessionDecision(checked, fresh, Date.now()) === "running"
+    )
+      return { state: "ready", session: fresh };
+  }
+  return { state: "rollover" };
 }
 
 export async function didDiscoveryBatchSessionRollover<T extends SessionInfo>(

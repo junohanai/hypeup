@@ -55,6 +55,9 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
             };
             return { persistent: true, ...session, currentSession: () => session };
           },
+        };
+        export const Snapshot = {
+          get: (options) => globalThis.__testDiscoveryWorkerSnapshot(options),
         };`;
           return null;
         },
@@ -466,29 +469,46 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     };
     const rollover = [];
     let rolloverSignal;
+    let reopened = false;
+    let previousStopReason = "timeout";
+    let previousRequestedStopAt;
+    let sourceSessionId = "expired-batch-session";
+    globalThis.__testDiscoveryWorkerSnapshot = async ({ snapshotId, signal }) => {
+      assert.equal(snapshotId, savedSnapshot);
+      assert.equal(signal, rolloverSignal);
+      rollover.push("snapshot-proof");
+      return { status: "created", sourceSessionId };
+    };
     globalThis.__testDiscoveryWorkerSandbox = async ({ name, resume, signal }) => {
       assert.equal(name, batchKey);
-      rollover.push(resume ? "resume" : "inspect");
+      rollover.push(resume ? "resume" : reopened ? "verify-private" : "inspect");
       if (rolloverSignal) assert.equal(signal, rolloverSignal);
       rolloverSignal = signal;
-      const startedAt = new Date(Date.now() - (resume ? 100 : 660_000));
+      if (resume) {
+        assert.equal(reopened, false, "the job may only request one resume");
+        reopened = true;
+      }
+      const isFresh = reopened;
+      const startedAt = new Date(Date.now() - (isFresh ? 100 : 660_000));
       const session = {
-        sessionId: resume ? "fresh-batch-session" : "expired-batch-session",
-        status: resume ? "running" : "stopped",
-        stopReason: resume ? undefined : "timeout",
-        sourceSnapshotId: resume ? savedSnapshot : undefined,
+        sessionId: isFresh ? "fresh-batch-session" : "expired-batch-session",
+        status: isFresh ? "running" : "stopped",
+        stopReason: isFresh ? undefined : "timeout",
+        sourceSnapshotId: isFresh ? savedSnapshot : undefined,
         timeout: 600_000,
         startedAt,
         createdAt: startedAt,
-        routes: [],
+        routes: resume ? [{ port: 31337 }] : [],
         writeFiles: async (files, options) => {
-          assert.equal(resume, true);
+          assert.ok(isFresh);
+          assert.equal(resume, false, "the upload must use the independently verified session");
           assert.equal(options.signal, rolloverSignal);
           assert.deepEqual(files, []);
           rollover.push("fixed-session-write");
         },
         runCommand: async (options) => {
-          assert.equal(resume, true);
+          assert.ok(isFresh);
+          assert.equal(resume, false, "the command must use the independently verified session");
           assert.equal(options.signal, rolloverSignal);
           assert.deepEqual(options.args.slice(3), ["lookup", "batch_viewer", "restored_target", "batch"]);
           assert.equal((await getBatchDiscoveryBrowserStatus()).state, "searching");
@@ -500,12 +520,33 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
         persistent: true,
         currentSnapshotId: savedSnapshot,
         currentSession: () => session,
+        async listSessions(options) {
+          assert.ok(isFresh);
+          assert.equal(resume, false);
+          assert.deepEqual(options, {
+            limit: 2,
+            sortOrder: "desc",
+            signal: rolloverSignal,
+          });
+          rollover.push("session-history");
+          return {
+            sessions: [
+              { id: "fresh-batch-session", status: "running" },
+              {
+                id: "expired-batch-session",
+                status: "stopped",
+                stopReason: previousStopReason,
+                requestedStopAt: previousRequestedStopAt,
+              },
+            ],
+          };
+        },
         writeFiles: async () => assert.fail("the sandbox can silently move sessions"),
         runCommand: async () => assert.fail("the sandbox can silently move sessions"),
       };
     };
     assert.deepEqual(await runBatchDiscoveryBrowser("lookup", "restored_target"), restoredResult);
-    assert.deepEqual(rollover, ["inspect", "resume", "fixed-session-write", "fixed-session-command"]);
+    assert.deepEqual(rollover, ["inspect", "resume", "verify-private", "fixed-session-write", "fixed-session-command"]);
     const restoredWorker = await getBatchDiscoveryBrowserStatus();
     assert.equal(restoredWorker.state, "ready");
     assert.ok(Date.parse(restoredWorker.lastSuccessAt) > Date.parse(offline.lastSuccessAt));
@@ -513,7 +554,54 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
       await recordBatchHealth(`health-${state}`, state);
       assert.deepEqual(await runBatchDiscoveryBrowser("lookup", "still_blocked"), { state });
     }
-    assert.equal(rollover.length, 4);
+    assert.equal(rollover.length, 5);
+
+    for (const proof of [
+      { label: "prior timeout", reason: "timeout", accepts: true },
+      { label: "manual stop", reason: "user", accepts: false },
+      {
+        label: "requested stop",
+        reason: "timeout",
+        requestedStopAt: Date.now(),
+        accepts: false,
+      },
+      {
+        label: "mismatched snapshot source",
+        reason: "timeout",
+        source: "other-session",
+        accepts: false,
+      },
+    ]) {
+      await batchGapExpired();
+      await recordBatchHealth("offline-with-open-session-" + proof.label, "offline");
+      await batchGapExpired();
+      const beforeReattach = await getBatchDiscoveryBrowserStatus();
+      rollover.length = 0;
+      rolloverSignal = undefined;
+      previousStopReason = proof.reason;
+      previousRequestedStopAt = proof.requestedStopAt;
+      sourceSessionId = proof.source ?? "expired-batch-session";
+      assert.deepEqual(
+        await runBatchDiscoveryBrowser("lookup", "restored_target"),
+        proof.accepts ? restoredResult : { state: "offline" },
+        proof.label,
+      );
+      assert.deepEqual(
+        rollover,
+        [
+          "verify-private",
+          "snapshot-proof",
+          "session-history",
+          ...(proof.accepts ? ["fixed-session-write", "fixed-session-command"] : []),
+        ],
+        proof.label,
+      );
+      const afterReattach = await getBatchDiscoveryBrowserStatus();
+      assert.equal(afterReattach.state, proof.accepts ? "ready" : "offline", proof.label);
+      if (!proof.accepts) {
+        assert.equal(afterReattach.lastSuccessAt, beforeReattach.lastSuccessAt, proof.label);
+      }
+    }
 
     await db.transaction(async (tx) => {
       await tx.exec(
@@ -527,6 +615,7 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
   } finally {
     delete globalThis.__testDiscoveryWorkerCommand;
     delete globalThis.__testDiscoveryWorkerSandbox;
+    delete globalThis.__testDiscoveryWorkerSnapshot;
     await Promise.all([server.close(), db?.close()]);
   }
 });
