@@ -20,6 +20,8 @@ const workerMessages = {
   offline: "배치 브라우저에 연결하지 못했어요. 연결을 확인하세요.",
   waiting: "배치 브라우저 연결을 먼저 확인하세요.",
   busy: "배치 브라우저가 다른 작업을 처리하고 있어요.",
+  session_rollover:
+    "브라우저 세션을 저장하는 중이에요. 잠시 뒤 작업을 이어갑니다.",
 } as const;
 
 export type BatchBrowserOutcome =
@@ -38,7 +40,8 @@ export type BatchBrowserOutcome =
         | "needs_login"
         | "account_not_eligible"
         | "offline"
-        | "busy";
+        | "busy"
+        | "session_rollover";
     }
   | null;
 
@@ -221,6 +224,17 @@ export async function executeDiscoveryRosterTick(
     const read = await deps.browser(claimed.kind, claimed.username);
     if (read?.state !== "ready") {
       const state = read?.state ?? "waiting";
+      if (state === "session_rollover") {
+        const exhausted = claimed.attempts >= 3;
+        return {
+          state: "retry",
+          message: exhausted
+            ? workerMessages.offline
+            : workerMessages.session_rollover,
+          pause: exhausted,
+          retryAfterSeconds: exhausted ? 60 : 5,
+        };
+      }
       return {
         state: "retry",
         message: workerMessages[state],

@@ -14,6 +14,8 @@
 
 스냅숏 복원 뒤 이전 Chrome 프로세스의 잠금이 남아 있으면 새 브라우저를 열기 전에 사용 중이 아닌 잠금 링크만 제거한다. 로그인 정보와 작업 결과는 보존한다. 실제 Instagram 제한이나 인증 화면은 그대로 표시하며 자동으로 조작하지 않는다.
 
+브라우저를 처음 만들 때 Lens가 세션 시간을 10분으로 지정한다. Vercel에서 만료로 종료됐고 복원용 스냅숏이 확인된 비공개 브라우저는 다음 배치 작업에서 저장된 세션을 다시 연다. 스냅숏을 저장하는 동안 끊긴 작업은 완료 처리하지 않고 잠시 뒤 재시도한다. 수동 종료, 공개 로그인 화면, 로그인 필요, Instagram 접근 제한은 자동 복구 대상이 아니다.
+
 ## 백그라운드 스케줄러
 
 현재 운영 스케줄러는 `junohanai/hypeup`의 GitHub Actions `Lens roster scheduler`다. 기본 브랜치에서 5분 간격으로 실행하며, 저장소의 `LENS_DISCOVERY_BATCH_TICK_SECRET`과 Vercel의 `IG_DISCOVERY_BATCH_TICK_SECRET`에는 같은 값을 배치 전용 비밀로 등록한다. 매 호출은 새 배치를 시작하지 않고 진행 중인 대기열만 확인한다. [GitHub 예약 실행](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)

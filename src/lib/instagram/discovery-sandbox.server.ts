@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Session } from "@vercel/sandbox";
 import workerSources from "virtual:lens-discovery-worker";
 import { z } from "zod";
 import { env } from "@/lib/env.server";
@@ -18,6 +19,10 @@ import {
   releaseDiscoveryWorker,
 } from "./discovery-worker-state.server";
 import type { DiscoveryAdminStatus } from "./discovery-admin-types";
+import {
+  didDiscoveryBatchSessionRollover,
+  prepareDiscoveryBatchSession,
+} from "./discovery-batch-session.server";
 import {
   DISCOVERY_ROSTER_FOLLOWING_LIMIT,
   DISCOVERY_ROSTER_MIN_FOLLOWERS,
@@ -142,6 +147,7 @@ const responseSchema = z.union([
   }),
 ]);
 type WorkerResponse = z.infer<typeof responseSchema>;
+type BatchWorkerResponse = WorkerResponse | { state: "session_rollover" };
 const previewResponseSchema = z.object({
   outcome: z.literal("browser_preview"),
   state: z.enum([
@@ -278,8 +284,15 @@ function runDiscoveryBrowser(
   job: BatchDiscoveryJob,
   username?: string,
   onProgress?: DiscoveryProgressListener,
-  batch?: boolean,
+  batch?: false,
 ): BrowserResult<WorkerResponse>;
+function runDiscoveryBrowser(
+  config: DiscoveryBrowserConfig | null,
+  job: BatchDiscoveryJob,
+  username: string | undefined,
+  onProgress: DiscoveryProgressListener | undefined,
+  batch: true,
+): BrowserResult<BatchWorkerResponse>;
 function runDiscoveryBrowser(
   config: DiscoveryBrowserConfig | null,
   job: "inspect",
@@ -294,7 +307,7 @@ async function runDiscoveryBrowser(
   username?: string,
   onProgress?: DiscoveryProgressListener,
   batch = false,
-): BrowserResult<WorkerResponse | PreviewResponse> {
+): BrowserResult<BatchWorkerResponse | PreviewResponse> {
   const inspect = job === "inspect";
   if (
     !config ||
@@ -307,6 +320,7 @@ async function runDiscoveryBrowser(
   const started = Date.now();
   const streaming = job === "lookup" && Boolean(onProgress);
   const gatedBatchLookup = batch && job === "lookup";
+  const scheduledBatch = batch && (job === "lookup" || job === "following");
   // Only source lists get a longer window for Instagram's lazy pages. Keep
   // it below the browser lease, scheduler request and Vercel function limits.
   const totalBudgetMs = streaming
@@ -320,6 +334,13 @@ async function runDiscoveryBrowser(
       ? 88_000
       : 34_000;
   let acquired = false;
+  let sessionRollover = false;
+  let checkRollover: (() => Promise<boolean>) | undefined;
+  async function deferRollover() {
+    if (!(await checkRollover?.().catch(() => false))) return null;
+    sessionRollover = true;
+    return { state: "session_rollover" } as const;
+  }
   let step = "lease";
   let response: WorkerResponse | PreviewResponse = inspect
     ? unavailablePreview
@@ -330,6 +351,7 @@ async function runDiscoveryBrowser(
       leaseId,
       job,
       streaming,
+      scheduledBatch,
     );
     if (lease === "busy") return { state: "busy" } as const;
     if (lease === "blocked") {
@@ -354,13 +376,36 @@ async function runDiscoveryBrowser(
     const signal = AbortSignal.timeout(totalBudgetMs);
     step = "connect";
     const { Sandbox } = await import("@vercel/sandbox");
-    const worker = await Sandbox.get({
-      name: config.name,
-      resume: false,
-      signal,
-    });
-    // Refuse to run while the temporary manual login viewer is published.
-    if (!worker.persistent || worker.routes.length > 0) return response;
+    const openSandbox = (resume: boolean, signal: AbortSignal) =>
+      Sandbox.get({ name: config.name, resume, signal });
+    let worker: Pick<Session, "writeFiles" | "runCommand">;
+    if (scheduledBatch) {
+      const prepared = await prepareDiscoveryBatchSession(
+        openSandbox,
+        signal,
+        lease === "offline_recovery",
+      );
+      if (prepared.state === "rollover") {
+        sessionRollover = true;
+        return { state: "session_rollover" };
+      }
+      if (prepared.state !== "ready") return response;
+      // Pin both operations to the approved session. The parent Sandbox
+      // would silently switch sessions on engine errors without a port check.
+      worker = prepared.session;
+      checkRollover = () =>
+        didDiscoveryBatchSessionRollover(
+          openSandbox,
+          // The analysis may have spent its own deadline as the VM stopped.
+          // This bounded metadata check still fits inside the worker lease.
+          AbortSignal.timeout(2_500),
+          prepared.session.sessionId,
+        );
+    } else {
+      const sandbox = await openSandbox(false, signal);
+      if (!sandbox.persistent || sandbox.routes.length > 0) return response;
+      worker = sandbox;
+    }
     step = "upload";
     await worker.writeFiles(files, { signal });
     step = "execute";
@@ -392,6 +437,8 @@ async function runDiscoveryBrowser(
       signal,
     });
     if (command.exitCode !== 0) {
+      const deferred = await deferRollover();
+      if (deferred) return deferred;
       console.warn(
         "Explorer worker command did not complete",
         command.exitCode,
@@ -402,6 +449,10 @@ async function runDiscoveryBrowser(
     const data = parseDiscoveryWorkerResult(await command.stdout({ signal }));
     if (inspect) return previewResponseSchema.parse(data);
     const outcome = responseSchema.parse(data);
+    if (outcome.state === "offline") {
+      const deferred = await deferRollover();
+      if (deferred) return deferred;
+    }
     if (
       ("result" in outcome &&
         (job !== "lookup" || outcome.result.username !== username)) ||
@@ -417,10 +468,12 @@ async function runDiscoveryBrowser(
       console.warn("Explorer worker browser error", outcome.diagnostic);
     }
   } catch {
+    const deferred = await deferRollover();
+    if (deferred) return deferred;
     // Do not log raw SDK/Chromium errors, URLs, cookies, or account names.
     console.warn("Explorer worker step failed", step);
   } finally {
-    if (acquired && inspect) {
+    if (acquired && (inspect || sessionRollover)) {
       await releaseDiscoveryWorker(config.name, leaseId).catch(() => undefined);
     } else if (acquired) {
       await finishDiscoveryWorker(config.name, leaseId, {

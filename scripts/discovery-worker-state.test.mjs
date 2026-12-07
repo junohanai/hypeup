@@ -43,9 +43,18 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
             return "export default [];";
           if (path === "\0discovery-worker-test-sdk")
             return `export const Sandbox = {
-          get: async ({ name }) => ({ persistent: true, routes: [], writeFiles: async () => {},
-            runCommand: (options) => globalThis.__testDiscoveryWorkerCommand(options, name),
-          }),
+          get: async (options) => {
+            if (globalThis.__testDiscoveryWorkerSandbox)
+              return globalThis.__testDiscoveryWorkerSandbox(options);
+            const { name } = options;
+            const now = new Date();
+            const session = {
+              sessionId: name, status: "running", timeout: 600_000,
+              startedAt: now, createdAt: now, routes: [], writeFiles: async () => {},
+              runCommand: (options) => globalThis.__testDiscoveryWorkerCommand(options, name),
+            };
+            return { persistent: true, ...session, currentSession: () => session };
+          },
         };`;
           return null;
         },
@@ -63,12 +72,13 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
       acquireDiscoveryWorker,
       finishDiscoveryWorker,
       getDiscoveryWorkerSnapshot,
+      releaseDiscoveryWorker,
     } = await server.ssrLoadModule(
       "/src/lib/instagram/discovery-worker-state.server.ts",
     );
     const snapshot = () => getDiscoveryWorkerSnapshot(key);
-    const acquire = (id, job = "lookup") =>
-      acquireDiscoveryWorker(key, id, job);
+    const acquire = (id, job = "lookup", recoverExpiredBatch = false) =>
+      acquireDiscoveryWorker(key, id, job, false, recoverExpiredBatch);
     const finish = (id, state, options = {}) =>
       finishDiscoveryWorker(key, id, {
         state,
@@ -86,6 +96,7 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
       lastDurationMs: null,
     });
     assert.equal(await acquire("no-probe"), "blocked");
+    assert.equal(await acquire("no-worker-recovery", "lookup", true), "blocked");
     assert.equal(await acquire("initial-probe", "probe"), "acquired");
     assert.equal(await acquire("other-probe", "probe"), "busy");
     assert.equal((await snapshot()).state, "searching");
@@ -116,8 +127,30 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     ]) {
       assert.equal(await acquire("health-check", "probe"), "acquired");
       await finish("health-check", failedState, { cooldownMs: 360_000 });
-      assert.equal((await snapshot()).state, failedState);
+      const unhealthy = await snapshot();
+      assert.equal(unhealthy.state, failedState);
       assert.equal(await acquire("blocked-lookup"), "blocked");
+      if (failedState === "offline") {
+        assert.equal(await acquire("early-timeout-recovery", "lookup", true), "busy");
+        await expireGap();
+        assert.equal(await acquire("regular-offline-lookup"), "blocked");
+        assert.equal(await acquire("timeout-recovery", "lookup", true), "offline_recovery");
+        await releaseDiscoveryWorker(key, "different-owner");
+        assert.equal((await snapshot()).state, "searching");
+        assert.equal(await acquire("parallel-timeout-recovery", "following", true), "busy");
+        const [recoveryLease] =
+          await sql`select next_start_at, state from hypeup_discovery_worker where worker_key = ${key}`;
+        assert.equal(recoveryLease.state, "offline");
+        await releaseDiscoveryWorker(key, "timeout-recovery");
+        assert.deepEqual(await snapshot(), unhealthy);
+        const [released] =
+          await sql`select lease_id, next_start_at from hypeup_discovery_worker where worker_key = ${key}`;
+        assert.equal(released.lease_id, null);
+        assert.deepEqual(released.next_start_at, recoveryLease.next_start_at);
+        assert.equal(await acquire("regular-offline-lookup-after-release"), "blocked");
+      } else {
+        assert.equal(await acquire("non-offline-recovery", "lookup", true), "blocked");
+      }
       if (failedState === "restricted") {
         assert.equal(await acquire("early-probe", "probe"), "blocked");
         const [cooldown] =
@@ -126,6 +159,7 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
         assert.equal(cooldown.honors_larger_delay, true);
         await expireGap();
         assert.equal(await acquire("expired-cooldown-lookup"), "blocked");
+        assert.equal(await acquire("expired-cooldown-recovery", "following", true), "blocked");
       }
       assert.equal(await acquire("recovery-probe", "probe"), "acquired");
       await finish("recovery-probe", "ready");
@@ -401,6 +435,86 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     assert.equal(previewCommands, 1);
     assert.deepEqual(await getBatchDiscoveryBrowserStatus(), beforePreview);
 
+    async function recordBatchHealth(id, state) {
+      assert.equal(await acquireDiscoveryWorker(batchKey, id, "probe"), "acquired");
+      await finishDiscoveryWorker(batchKey, id, {
+        state,
+        durationMs: 100,
+        recordSuccess: false,
+      });
+    }
+    await recordBatchHealth("offline-before-rollover", "offline");
+    await batchGapExpired();
+    const offline = await getBatchDiscoveryBrowserStatus();
+    assert.equal(offline.state, "offline");
+
+    const savedSnapshot = "test-persistent-snapshot";
+    const restoredResult = {
+      state: "ready",
+      outcome: "found",
+      result: {
+        source: "browser",
+        username: "restored_target",
+        avatarUrl: null,
+        followers: 5_500,
+        following: 20,
+        mediaCount: 1,
+        items: [],
+        reelsUnavailable: false,
+        coverage: "partial",
+      },
+    };
+    const rollover = [];
+    let rolloverSignal;
+    globalThis.__testDiscoveryWorkerSandbox = async ({ name, resume, signal }) => {
+      assert.equal(name, batchKey);
+      rollover.push(resume ? "resume" : "inspect");
+      if (rolloverSignal) assert.equal(signal, rolloverSignal);
+      rolloverSignal = signal;
+      const startedAt = new Date(Date.now() - (resume ? 100 : 660_000));
+      const session = {
+        sessionId: resume ? "fresh-batch-session" : "expired-batch-session",
+        status: resume ? "running" : "stopped",
+        stopReason: resume ? undefined : "timeout",
+        sourceSnapshotId: resume ? savedSnapshot : undefined,
+        timeout: 600_000,
+        startedAt,
+        createdAt: startedAt,
+        routes: [],
+        writeFiles: async (files, options) => {
+          assert.equal(resume, true);
+          assert.equal(options.signal, rolloverSignal);
+          assert.deepEqual(files, []);
+          rollover.push("fixed-session-write");
+        },
+        runCommand: async (options) => {
+          assert.equal(resume, true);
+          assert.equal(options.signal, rolloverSignal);
+          assert.deepEqual(options.args.slice(3), ["lookup", "batch_viewer", "restored_target", "batch"]);
+          assert.equal((await getBatchDiscoveryBrowserStatus()).state, "searching");
+          rollover.push("fixed-session-command");
+          return reply(restoredResult);
+        },
+      };
+      return {
+        persistent: true,
+        currentSnapshotId: savedSnapshot,
+        currentSession: () => session,
+        writeFiles: async () => assert.fail("the sandbox can silently move sessions"),
+        runCommand: async () => assert.fail("the sandbox can silently move sessions"),
+      };
+    };
+    assert.deepEqual(await runBatchDiscoveryBrowser("lookup", "restored_target"), restoredResult);
+    assert.deepEqual(rollover, ["inspect", "resume", "fixed-session-write", "fixed-session-command"]);
+    const restoredWorker = await getBatchDiscoveryBrowserStatus();
+    assert.equal(restoredWorker.state, "ready");
+    assert.ok(Date.parse(restoredWorker.lastSuccessAt) > Date.parse(offline.lastSuccessAt));
+    for (const state of ["needs_login", "restricted"]) {
+      await recordBatchHealth(`health-${state}`, state);
+      assert.deepEqual(await runBatchDiscoveryBrowser("lookup", "still_blocked"), { state });
+    }
+    assert.equal(rollover.length, 4);
+
     await db.transaction(async (tx) => {
       await tx.exec(
         "create role discovery_public_reader; grant select on hypeup_discovery_worker to discovery_public_reader; set local role discovery_public_reader",
@@ -412,6 +526,7 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     });
   } finally {
     delete globalThis.__testDiscoveryWorkerCommand;
+    delete globalThis.__testDiscoveryWorkerSandbox;
     await Promise.all([server.close(), db?.close()]);
   }
 });

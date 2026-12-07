@@ -179,6 +179,32 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
     assert.deepEqual(
       await executeDiscoveryRosterTick({
         ...targetDeps,
+        browser: async () => ({ state: "session_rollover" }),
+      }),
+      { state: "deferred", kind: "lookup" },
+    );
+    assert.equal(outcomes.at(-1)[1].pause, false);
+    assert.equal(outcomes.at(-1)[1].retryAfterSeconds, 5);
+    assert.equal(outcomes.at(-1)[2], undefined);
+    assert.deepEqual(
+      await executeDiscoveryRosterTick({
+        ...targetDeps,
+        claim: async () => ({ ...target, attempts: 3 }),
+        browser: async () => ({ state: "session_rollover" }),
+      }),
+      { state: "paused", kind: "lookup" },
+    );
+    assert.equal(outcomes.at(-1)[1].pause, true);
+    assert.deepEqual(
+      await executeDiscoveryRosterTick({
+        ...targetDeps,
+        browser: async () => ({ state: "needs_login" }),
+      }),
+      { state: "paused", kind: "lookup" },
+    );
+    assert.deepEqual(
+      await executeDiscoveryRosterTick({
+        ...targetDeps,
         browser: async () => ({ state: "restricted" }),
       }),
       { state: "paused", kind: "lookup" },

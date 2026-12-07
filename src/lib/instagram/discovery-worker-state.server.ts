@@ -51,13 +51,14 @@ export async function acquireDiscoveryWorker(
   leaseId: string,
   job: "lookup" | "probe" | "following" | "inspect",
   streaming = false,
-): Promise<"acquired" | "busy" | "blocked"> {
+  recoverExpiredBatch = false,
+): Promise<"acquired" | "offline_recovery" | "busy" | "blocked"> {
   const sql = await getSql();
   const inspect = job === "inspect";
   const probe = job === "probe" || inspect;
   const leaseSeconds =
     job === "following" || (job === "lookup" && streaming) ? 110 : 65;
-  const [acquired] = await sql.query<{ worker_key: string }>(
+  const [acquired] = await sql.query<{ state: WorkerOutcomeState | "waiting" }>(
     `insert into hypeup_discovery_worker as worker (worker_key, lease_id, lease_expires_at)
      select $1, $2, clock_timestamp() + $4::int * interval '1 second'
      where ($3::boolean or exists (select 1 from hypeup_discovery_worker where worker_key = $1))
@@ -69,15 +70,20 @@ export async function acquireDiscoveryWorker(
        set lease_id = excluded.lease_id, lease_expires_at = excluded.lease_expires_at
      where (worker.lease_expires_at is null or worker.lease_expires_at <= now())
        and (case when $3 then worker.state <> 'restricted' or worker.next_start_at <= now()
-            else worker.state = 'ready' and worker.next_start_at <= now() end)
-     returning worker_key`,
-    [workerKey, leaseId, probe, leaseSeconds, inspect],
+            else (worker.state = 'ready' or ($6::boolean and worker.state = 'offline'))
+                 and worker.next_start_at <= now() end)
+     returning worker.state`,
+    [workerKey, leaseId, probe, leaseSeconds, inspect, recoverExpiredBatch],
   );
-  if (acquired) return "acquired";
+  if (acquired) {
+    return recoverExpiredBatch && !probe && acquired.state === "offline"
+      ? "offline_recovery"
+      : "acquired";
+  }
 
   const [row] = await sql<{ busy: boolean }>`
     select coalesce(lease_expires_at > now(), false)
-      or (state = 'ready' and next_start_at > now()) as busy
+      or ((state = 'ready' or (${recoverExpiredBatch} and state = 'offline')) and next_start_at > now()) as busy
     from hypeup_discovery_worker where worker_key = ${workerKey}
   `;
   return row?.busy ? "busy" : "blocked";
