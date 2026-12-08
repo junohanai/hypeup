@@ -2,8 +2,10 @@ import { useState } from "react";
 import { ArrowUpRight } from "lucide-react";
 import {
   MIN_BENCHMARK_PEERS,
+  requiredBenchmarkSample,
   type DiscoveryBenchmark,
 } from "@/lib/instagram/discovery-benchmark";
+import type { DiscoveryResult } from "@/lib/instagram/discovery";
 import "./explorer-benchmark.css";
 
 type Format = keyof DiscoveryBenchmark;
@@ -78,17 +80,50 @@ function metricText(v: number | null, unit = "개") {
   return v === null ? "—" : number.format(v) + unit;
 }
 
+function initialFormat({ post, reel }: DiscoveryBenchmark): Format {
+  if (post.ranking) return "post";
+  if (reel.ranking) return "reel";
+  if (reel.eligible && !post.eligible) return "reel";
+  return post.known || (!reel.known && post.total) ? "post" : "reel";
+}
+
+function BenchmarkHeading() {
+  return (
+    <h2>
+      NFI{" "}
+      <span className="explorer-benchmark-name">Net Follower Interaction</span>
+    </h2>
+  );
+}
+
 export function ExplorerBenchmark({
   report,
-  followers,
+  result,
 }: {
-  report: DiscoveryBenchmark;
-  followers: number | null;
+  report?: DiscoveryBenchmark;
+  result: DiscoveryResult;
 }) {
-  const [kind, setKind] = useState<Format>(report.post.total ? "post" : "reel");
-  const active = report[kind].total ? kind : kind === "post" ? "reel" : "post";
+  const [selection, setSelection] = useState<Format | null>(null);
+  if (!report || (!report.post.total && !report.reel.total)) {
+    const reason =
+      result.source === "lens"
+        ? "이번 조회에서는 포트폴리오만 확인했어요. NFI는 인스타그램 게시물의 댓글을 기준으로 계산해요."
+        : result.items.length
+          ? "비교 결과를 불러오지 못했어요."
+          : "이번 조회에서 댓글을 분석할 게시물을 찾지 못했어요.";
+    return (
+      <section className="explorer-benchmark" aria-label="NFI">
+        <div className="explorer-performance-heading">
+          <BenchmarkHeading />
+        </div>
+        <p className="explorer-benchmark-panel">{reason}</p>
+      </section>
+    );
+  }
+  const { followers } = result;
+  const active =
+    selection && report[selection].total ? selection : initialFormat(report);
   const r = report[active];
-  if (!r.total) return null;
   const b = r.ranking;
   const rows = [
     ["평소 댓글", metricText(r.usual), metricText(b?.usual ?? null)],
@@ -130,26 +165,45 @@ export function ExplorerBenchmark({
         ]
       : []),
   ];
-  const noRank = !followers
-    ? "팔로워 수가 확인되면 순위를 계산할 수 있어요."
+  const required = requiredBenchmarkSample(r.total);
+  const [status, reason] = !followers
+    ? [
+        "팔로워 수 미확인",
+        "비슷한 규모의 계정을 찾으려면 팔로워 수가 필요해요.",
+      ]
     : !r.eligible
-      ? `순위를 내려면 댓글이 확인된 콘텐츠가 12편 이상이고, 수집한 ${names[active]}의 60% 이상이어야 해요.`
+      ? [
+          "댓글 표본 부족",
+          `${names[active]} ${r.total}편 중 ${r.known}편에서 댓글 수를 확인했어요. 이 계정의 NFI를 계산하려면 최소 ${required}편이 필요해요.`,
+        ]
       : r.peerCount === null
-        ? "지금은 비교 계정의 수치를 불러올 수 없어요."
-        : `비슷한 규모에서 비교할 수 있는 계정은 ${r.peerCount}곳이에요. ${MIN_BENCHMARK_PEERS}곳부터 순위를 표시해요.`;
+        ? [
+            "비교 데이터 확인 지연",
+            "지금은 비교 계정의 수치를 불러올 수 없어요.",
+          ]
+        : [
+            "비교 계정 부족",
+            `팔로워 규모가 비슷한 비교 계정은 ${r.peerCount}곳이에요. NFI 계산에는 ${MIN_BENCHMARK_PEERS}곳이 필요해요.`,
+          ];
   const hasBenchmark = Boolean(
     b || r.likes.benchmark || r.views.benchmark || r.density.benchmark,
   );
   const likesRank = r.likes.benchmark?.position;
   const examples = r.leaders.filter((e) => e.url);
   return (
-    <section className="explorer-benchmark" aria-label="인플루언서 순효용">
+    <section className="explorer-benchmark" aria-label="NFI">
       <div className="explorer-performance-heading">
-        <h2>인플루언서 순효용</h2>
+        <div>
+          <BenchmarkHeading />
+          <p>
+            계정을 열면 비슷한 팔로워 규모에서 댓글 반응이 얼마나 꾸준한지
+            자동으로 비교해요.
+          </p>
+        </div>
         <div
           className="explorer-performance-filters"
           role="group"
-          aria-label="순효용 콘텐츠 유형"
+          aria-label="NFI 콘텐츠 유형"
         >
           {(["post", "reel"] as const).map((k) => (
             <button
@@ -157,7 +211,7 @@ export function ExplorerBenchmark({
               type="button"
               disabled={!report[k].total}
               aria-pressed={active === k}
-              onClick={() => setKind(k)}
+              onClick={() => setSelection(k)}
             >
               {names[k]}
             </button>
@@ -167,9 +221,7 @@ export function ExplorerBenchmark({
       <div className="explorer-benchmark-panel">
         <div className="explorer-benchmark-summary">
           <div>
-            <p className="explorer-benchmark-label">
-              {names[active]} · 댓글 순효용
-            </p>
+            <p className="explorer-benchmark-label">{names[active]} · NFI</p>
             {b ? (
               <>
                 <div className="explorer-benchmark-score">
@@ -179,7 +231,7 @@ export function ExplorerBenchmark({
                 <strong>{rankLabel(b.position)}</strong>
               </>
             ) : (
-              <strong className="explorer-benchmark-unranked">관측 결과</strong>
+              <strong className="explorer-benchmark-unranked">{status}</strong>
             )}
           </div>
           <div>
@@ -190,7 +242,7 @@ export function ExplorerBenchmark({
                 ? ` · 비교 계정 ${b.position.total - 1}곳 · 팔로워 ${number.format(b.followerRange[0])}~${number.format(b.followerRange[1])}명`
                 : ""}
             </p>
-            {!b && <p className="explorer-benchmark-meta">{noRank}</p>}
+            {!b && <p className="explorer-benchmark-meta">{reason}</p>}
           </div>
         </div>
         <table
@@ -220,7 +272,7 @@ export function ExplorerBenchmark({
           !b.position.tied &&
           Math.abs(likesRank.top - b.position.top) >= 15 && (
             <p className="explorer-benchmark-note">
-              평소 좋아요는 상위 약 {likesRank.top}%, 댓글 순효용은 상위 약{" "}
+              평소 좋아요는 상위 약 {likesRank.top}%, NFI는 상위 약{" "}
               {b.position.top}%예요.{" "}
               {b.position.top < likesRank.top
                 ? "댓글로 상품 문의를 받는 캠페인이라면 실제 댓글 내용도 함께 살펴보세요."
@@ -265,10 +317,11 @@ export function ExplorerBenchmark({
         <details className="explorer-benchmark-method">
           <summary>점수와 비교 기준</summary>
           <p>
-            최근 30일 안에 렌즈가 분석한 계정 중 팔로워가 절반~두 배인 계정을
-            찾아요. 형식과 지표별로 표본이 충분한 계정 중 가장 가까운 50곳까지
-            비교해요. 댓글과 좋아요, 조회수는 팔로워 규모를 이 계정에 맞춰
-            환산했어요.
+            일반 게시물과 릴스는 따로 계산해요. 각 형식에서 댓글 수가 확인된
+            콘텐츠가 12편 이상이고 수집분의 60% 이상이어야 해요. 최근 30일 안에
+            렌즈가 분석한 계정 중 팔로워가 절반~두 배인 계정을 찾아요. 형식과
+            지표별로 표본이 충분한 계정 중 가장 가까운 50곳까지 비교해요. 댓글과
+            좋아요, 조회수는 팔로워 규모를 이 계정에 맞춰 환산했어요.
           </p>
           <p>
             팔로워 1천 명당 평소 댓글(중앙값)에 50%, 비교 계정의 게시물 중 상위

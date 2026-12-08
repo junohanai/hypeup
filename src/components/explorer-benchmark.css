@@ -1,6 +1,13 @@
 .explorer-benchmark {
   margin-top: clamp(1.6rem, 4.5vw, 3rem);
 }
+.explorer-benchmark-name {
+  display: inline-block;
+  color: var(--explorer-muted);
+  font-size: 0.7em;
+  font-weight: 550;
+  letter-spacing: -0.025em;
+}
 .explorer-benchmark-panel {
   background: var(--explorer-sheet);
   border: 1px solid var(--explorer-rule);

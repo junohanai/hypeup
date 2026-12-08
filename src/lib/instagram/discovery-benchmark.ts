@@ -30,8 +30,11 @@ function quantile(values: number[], p: number) {
 function median(values: number[]) {
   return values.length ? quantile(sorted(values), 0.5) : null;
 }
+export function requiredBenchmarkSample(total: number) {
+  return Math.max(12, Math.ceil(total * 0.6));
+}
 function enough(known: number, total: number) {
-  return known >= 12 && known >= total * 0.6;
+  return known >= requiredBenchmarkSample(total);
 }
 function percentile(value: number, peers: number[]) {
   return (

@@ -727,9 +727,7 @@ function ExplorerResults({
         summary={summary}
         {...controls}
       />
-      {benchmark && (
-        <ExplorerBenchmark report={benchmark} followers={result.followers} />
-      )}
+      <ExplorerBenchmark report={benchmark} result={result} />
       {summary.analysisCoverage ? (
         <AnalysisCoverage coverage={summary.analysisCoverage} />
       ) : null}

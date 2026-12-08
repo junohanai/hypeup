@@ -154,3 +154,75 @@ test("migration backfills previous snapshots and replaces ineligible observation
     await db.close();
   }
 });
+
+test("NFI opens the scored format automatically and explains missing scores", async () => {
+  const server = await createServer({
+    configFile: false,
+    envDir: false,
+    resolve: {
+      alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) },
+    },
+    server: { middlewareMode: true, ws: false, watch: null },
+  });
+  try {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { ExplorerBenchmark } = await server.ssrLoadModule(
+      "/src/components/explorer-benchmark.tsx",
+    );
+    const { buildDiscoveryBenchmark } = await server.ssrLoadModule(
+      "/src/lib/instagram/discovery-benchmark.ts",
+    );
+    const makeItems = (kind, counts) =>
+      counts.map((comments, i) => ({
+        kind,
+        id: kind + i,
+        likes: null,
+        views: null,
+        comments,
+      }));
+    const postItems = makeItems("post", [5]);
+    const reelItems = makeItems("reel", Array(12).fill(0));
+    const peers = Array.from({ length: 30 }, () => ({
+      kind: "reel",
+      followers: 10000,
+      comments: Array(12).fill(10),
+      likes: null,
+      views: null,
+      density: null,
+    }));
+    const render = (items, references = peers, source = "browser") => {
+      const result = { username: "test", followers: 10000, source, items };
+      const report =
+        items.length && source !== "lens"
+          ? buildDiscoveryBenchmark(result, references)
+          : undefined;
+      return renderToStaticMarkup(
+        createElement(ExplorerBenchmark, { report, result }),
+      );
+    };
+    const html = render([...postItems, ...reelItems]);
+    assert.match(html, /Net Follower Interaction/);
+    assert.match(html, /aria-pressed="true"[^>]*>릴스/);
+    assert.match(html, /explorer-benchmark-score/);
+    const limited = render(reelItems, peers.slice(0, 29));
+    assert.match(limited, /비교 계정 부족/);
+    assert.match(limited, /29곳/);
+    assert.doesNotMatch(limited, /class="explorer-benchmark-score"/);
+    const sparse = render(
+      makeItems("post", [...Array(12).fill(10), ...Array(13).fill(null)]),
+    );
+    assert.match(sparse, /댓글 표본 부족/);
+    assert.match(sparse, /15편/);
+    assert.match(sparse, /12편/);
+    assert.match(render([], []), /분석할 게시물을 찾지 못했어요/);
+    assert.match(render(postItems, [], "lens"), /포트폴리오만 확인/);
+    const both = render(
+      [...makeItems("post", Array(12).fill(12)), ...reelItems],
+      [...peers, ...peers.map((p) => ({ ...p, kind: "post" }))],
+    );
+    assert.match(both, /aria-pressed="true"[^>]*>일반 게시물/);
+  } finally {
+    await server.close();
+  }
+});
