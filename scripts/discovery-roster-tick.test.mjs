@@ -176,40 +176,48 @@ test("roster tick claims one task, reuses known metrics, and pauses on lost acce
       { state: "deferred", kind: "lookup" },
     );
     assert.equal(outcomes.at(-1)[1].pause, false);
-    assert.deepEqual(
-      await executeDiscoveryRosterTick({
-        ...targetDeps,
-        browser: async () => ({ state: "session_rollover" }),
-      }),
-      { state: "deferred", kind: "lookup" },
-    );
-    assert.equal(outcomes.at(-1)[1].pause, false);
-    assert.equal(outcomes.at(-1)[1].retryAfterSeconds, 5);
-    assert.equal(outcomes.at(-1)[2], undefined);
-    assert.deepEqual(
-      await executeDiscoveryRosterTick({
-        ...targetDeps,
-        claim: async () => ({ ...target, attempts: 3 }),
-        browser: async () => ({ state: "session_rollover" }),
-      }),
-      { state: "paused", kind: "lookup" },
-    );
-    assert.equal(outcomes.at(-1)[1].pause, true);
-    assert.deepEqual(
-      await executeDiscoveryRosterTick({
-        ...targetDeps,
-        browser: async () => ({ state: "needs_login" }),
-      }),
-      { state: "paused", kind: "lookup" },
-    );
-    assert.deepEqual(
-      await executeDiscoveryRosterTick({
-        ...targetDeps,
-        browser: async () => ({ state: "restricted" }),
-      }),
-      { state: "paused", kind: "lookup" },
-    );
-    assert.equal(outcomes.at(-1)[1].retryAfterSeconds, 300);
+    for (const [attempts, retryAfterSeconds] of [
+      [1, 5],
+      [2, 10],
+      [3, 20],
+      [4, 40],
+      [5, 60],
+      [10_000, 60],
+    ]) {
+      const claim = { ...target, attempts };
+      assert.deepEqual(
+        await executeDiscoveryRosterTick({
+          ...targetDeps,
+          claim: async () => claim,
+          browser: async () => ({ state: "session_rollover" }),
+        }),
+        { state: "deferred", kind: "lookup" },
+        `Session rollover attempt ${attempts} should stay queued, not pause the run`,
+      );
+      const [finishedClaim, outcome, publication] = outcomes.at(-1);
+      assert.equal(finishedClaim, claim);
+      assert.equal(outcome.state, "retry");
+      assert.equal(outcome.pause, false);
+      assert.equal(outcome.retryAfterSeconds, retryAfterSeconds);
+      assert.equal(publication, undefined);
+    }
+    for (const [state, retryAfterSeconds] of [
+      ["needs_login", 60],
+      ["restricted", 300],
+      ["offline", 60],
+      ["account_not_eligible", 60],
+    ]) {
+      assert.deepEqual(
+        await executeDiscoveryRosterTick({
+          ...targetDeps,
+          browser: async () => ({ state }),
+        }),
+        { state: "paused", kind: "lookup" },
+        `${state} should still require an operator to resume`,
+      );
+      assert.equal(outcomes.at(-1)[1].pause, true);
+      assert.equal(outcomes.at(-1)[1].retryAfterSeconds, retryAfterSeconds);
+    }
     assert.deepEqual(
       await executeDiscoveryRosterTick({
         ...targetDeps,

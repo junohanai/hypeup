@@ -225,14 +225,15 @@ export async function executeDiscoveryRosterTick(
     if (read?.state !== "ready") {
       const state = read?.state ?? "waiting";
       if (state === "session_rollover") {
-        const exhausted = claimed.attempts >= 3;
+        // Lease attempts include ordinary cooldowns and earlier contention.
+        // A known engine handoff is not a user or Instagram pause. Back off
+        // without changing the run state; a manual pause still stops claims.
+        const exponent = Math.min(4, Math.max(0, claimed.attempts - 1));
         return {
           state: "retry",
-          message: exhausted
-            ? workerMessages.offline
-            : workerMessages.session_rollover,
-          pause: exhausted,
-          retryAfterSeconds: exhausted ? 60 : 5,
+          message: workerMessages.session_rollover,
+          pause: false,
+          retryAfterSeconds: Math.min(60, 5 * 2 ** exponent),
         };
       }
       return {

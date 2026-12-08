@@ -543,6 +543,32 @@ test("the discovery roster fences leases, deduplicates sources, and protects its
       last.rows.map(({ username }) => username),
       ["z21", "z22", "z23", "z24", "z25"],
     );
+
+    const interrupted = await claim();
+    assert.equal(interrupted.username, "z02");
+    await control("pause");
+    assert.equal(
+      await finish(interrupted, {
+        state: "retry",
+        message: "브라우저 세션을 저장하는 중이에요.",
+        retryAfterSeconds: 5,
+        pause: false,
+      }),
+      true,
+    );
+    assert.equal((await status()).run.state, "paused");
+    assert.equal((await status()).run.current, null);
+    await sql`update hypeup_discovery_roster_job set available_at = now() - interval '1 second'
+      where run_id = ${next.id} and username = ${interrupted.username}`;
+    await sql`update hypeup_discovery_roster_wake set primary_seen_at = null`;
+    assert.equal(await claim(), null);
+    const [pausedWake] =
+      await sql`select public.reserve_hypeup_discovery_roster_wake() as ticket`;
+    assert.equal(pausedWake.ticket, null);
+    await control("resume");
+    const recovered = await claim();
+    assert.equal(recovered.username, interrupted.username);
+    assert.equal(recovered.attempts, interrupted.attempts + 1);
   } finally {
     await server.close();
     await db?.close();

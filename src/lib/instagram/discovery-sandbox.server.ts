@@ -361,6 +361,8 @@ async function runDiscoveryBrowser(
       }
       if (batch || job === "lookup") {
         const { state } = await getDiscoveryWorkerSnapshot(config.name);
+        if (state === "ready" || state === "searching")
+          return { state: "busy" } as const;
         if (state === "restricted") return { state } as const;
         if (
           batch &&

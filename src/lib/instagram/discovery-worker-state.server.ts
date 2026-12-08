@@ -81,9 +81,13 @@ export async function acquireDiscoveryWorker(
       : "acquired";
   }
 
+  // The cooldown (or another caller's lease) may expire between the failed
+  // claim and this read. A healthy worker that we didn't claim is still
+  // retryable, even when its clock says a fresh claim could now succeed.
   const [row] = await sql<{ busy: boolean }>`
     select coalesce(lease_expires_at > now(), false)
-      or ((state = 'ready' or (${recoverExpiredBatch} and state = 'offline')) and next_start_at > now()) as busy
+      or state = 'ready'
+      or (${recoverExpiredBatch} and state = 'offline' and next_start_at > now()) as busy
     from hypeup_discovery_worker where worker_key = ${workerKey}
   `;
   return row?.busy ? "busy" : "blocked";

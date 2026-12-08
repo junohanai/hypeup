@@ -112,6 +112,45 @@ test("the discovery worker shares one expiring lease and resumes only after a pr
     assert.equal(await acquire("spaced-lookup"), "busy");
     await expireGap();
 
+    // Expire the blocker after the real lease write has already returned
+    // nothing but before the fallback read. This is a clock-boundary race,
+    // not a lost browser connection, even when the row now looks available.
+    for (const blocker of ["spacing", "lease"]) {
+      const caller = `lookup-at-${blocker}-boundary`;
+      const sqlQuery = sql.query;
+      let crossed = false;
+      if (blocker === "spacing") {
+        await sql`update hypeup_discovery_worker
+          set next_start_at = now() + interval '10 minutes'
+          where worker_key = ${key}`;
+      } else {
+        assert.equal(await acquire("clock-boundary-holder"), "acquired");
+      }
+      try {
+        sql.query = async (statement, values) => {
+          const result = await sqlQuery(statement, values);
+          if (values?.[1] === caller && !crossed) {
+            assert.deepEqual(result, []);
+            crossed = true;
+            if (blocker === "spacing") {
+              await expireGap();
+            } else {
+              await sql`update hypeup_discovery_worker
+                set lease_expires_at = now() - interval '1 second'
+                where worker_key = ${key} and lease_id = 'clock-boundary-holder'`;
+            }
+          }
+          return result;
+        };
+        assert.equal(await acquire(caller), "busy", blocker);
+        assert.equal(crossed, true, blocker);
+      } finally {
+        sql.query = sqlQuery;
+      }
+      assert.equal(await acquire(`next-after-${blocker}`), "acquired");
+      await releaseDiscoveryWorker(key, `next-after-${blocker}`);
+    }
+
     const ids = ["lookup-a", "lookup-b", "lookup-c"];
     const attempts = await Promise.all(ids.map((id) => acquire(id)));
     assert.deepEqual(attempts.toSorted(), ["acquired", "busy", "busy"]);

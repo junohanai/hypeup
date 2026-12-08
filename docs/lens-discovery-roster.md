@@ -16,6 +16,8 @@
 
 브라우저를 처음 만들 때 Lens가 세션 시간을 10분으로 지정한다. Vercel에서 만료로 종료됐고 복원용 스냅숏이 확인된 비공개 브라우저는 다음 배치 작업에서 저장된 세션을 다시 연다. 복원 응답에 포함된 임시 포트 정보는 사용하지 않고, 별도 읽기 요청으로 같은 세션과 저장본, 공개 포트가 없는 상태를 다시 확인하고 작업을 보낸다. 스냅숏을 저장하거나 브라우저가 준비되는 동안 끊긴 작업은 완료 처리하지 않고 잠시 뒤 재시도한다. 수동 종료, 공개 로그인 화면, 로그인 필요, Instagram 접근 제한은 자동 복구 대상이 아니다.
 
+브라우저 작업 직후의 짧은 휴지기나 Vercel 세션 전환 때문에 작업을 받지 못해도 배치 자체를 멈추지 않는다. 해당 작업은 대기열에 남고 스케줄러가 다시 시도한다. 여유 시간은 세션 전환이 반복될 때 최대 60초까지 늘어난다. 운영자가 직접 일시 중지한 배치는 다시 실행하지 않는다.
+
 ## 백그라운드 스케줄러
 
 현재 운영 스케줄러는 `junohanai/hypeup`의 GitHub Actions `Lens roster scheduler`다. 기본 브랜치에서 5분 간격으로 실행하며, 저장소의 `LENS_DISCOVERY_BATCH_TICK_SECRET`과 Vercel의 `IG_DISCOVERY_BATCH_TICK_SECRET`에는 같은 값을 배치 전용 비밀로 등록한다. 매 호출은 새 배치를 시작하지 않고 진행 중인 대기열만 확인한다. [GitHub 예약 실행](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
