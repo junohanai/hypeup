@@ -27,6 +27,7 @@ import {
   ExplorerCompareLink,
   ExplorerGallery,
 } from "@/components/explorer-gallery";
+import { ExplorerBenchmark } from "@/components/explorer-benchmark";
 import { ExplorerPerformance } from "@/components/explorer-performance";
 import { LogoMark, Wordmark } from "@/components/logo";
 import { LENS_PUBLIC_ORIGIN } from "@/lib/hypeup/public-origin";
@@ -520,6 +521,7 @@ function Explore({
             key={response.result.username}
             result={response.result}
             analysis={response.analysis}
+            benchmark={response.benchmark}
             animateOverview={animateOverview}
             busy={busy || batchOpen}
             refreshing={requestKind === "refresh"}
@@ -709,8 +711,12 @@ type ReportControls = {
 
 function ExplorerResults({
   result,
+  benchmark,
   ...controls
-}: { result: DiscoveryResult } & ReportControls) {
+}: {
+  result: DiscoveryResult;
+  benchmark?: SavedAnalysis["benchmark"];
+} & ReportControls) {
   const summary = summarizeDiscovery(result);
 
   return (
@@ -721,6 +727,9 @@ function ExplorerResults({
         summary={summary}
         {...controls}
       />
+      {benchmark && (
+        <ExplorerBenchmark report={benchmark} followers={result.followers} />
+      )}
       {summary.analysisCoverage ? (
         <AnalysisCoverage coverage={summary.analysisCoverage} />
       ) : null}

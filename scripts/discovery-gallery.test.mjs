@@ -200,10 +200,15 @@ test("Explorer pages through 5K+ recent cards without changing cache-only creato
       coverUrl: null,
       followers: 8_040,
     });
+    const creatorReport = await getExplorerGallery({
+      data: { creator: " https://www.instagram.com/FIXTURE_0/ " },
+    });
+    assert.equal(creatorReport.analysis.benchmark.post.known, 7);
+    assert.equal(creatorReport.analysis.benchmark.post.ranking, null);
+    const { benchmark, ...cachedResult } = creatorReport.analysis;
+    assert.equal(benchmark.post.usual, 2);
     assert.deepEqual(
-      await getExplorerGallery({
-        data: { creator: " https://www.instagram.com/FIXTURE_0/ " },
-      }),
+      { ...creatorReport, analysis: cachedResult },
       {
         recent: [],
         nextCursor: null,

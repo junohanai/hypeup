@@ -330,7 +330,7 @@ async function pendingResult(
   };
 }
 
-export async function discoverInstagram(
+async function lookupInstagram(
   username: string,
   onProgress?: DiscoveryProgressListener,
   { refresh = false }: { refresh?: boolean } = {},
@@ -433,4 +433,16 @@ export async function discoverInstagram(
   };
   pending.set(username, search);
   return pendingResult(search.result, username, refresh);
+}
+
+export async function discoverInstagram(
+  username: string,
+  onProgress?: DiscoveryProgressListener,
+  options?: { refresh?: boolean },
+): Promise<DiscoveryResponse> {
+  const response = await lookupInstagram(username, onProgress, options);
+  if (!response.ok) return response;
+  const { withDiscoveryBenchmark } =
+    await import("./discovery-benchmark.server");
+  return withDiscoveryBenchmark(response);
 }

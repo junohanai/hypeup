@@ -340,6 +340,9 @@ export async function finishDiscoveryRosterTask(
       delete from hypeup_discovery_analysis analysis using finished
       where $7::boolean and finished.kind = 'lookup' and analysis.username = finished.username
         and analysis.lease_id = $2 and analysis.lease_expires_at > statement_timestamp()
+      returning analysis.username
+    ), removed_benchmark as (
+      delete from hypeup_discovery_benchmark b using cache_private where b.username = cache_private.username
     ), enqueued as (
       insert into hypeup_discovery_roster_job (run_id, kind, username)
       select finished.run_id, 'lookup', next_handles.username

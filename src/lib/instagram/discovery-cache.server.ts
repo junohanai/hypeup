@@ -335,10 +335,14 @@ export async function releaseDiscoveryAnalysis(
        update hypeup_discovery_analysis set lease_id = null, lease_expires_at = null
        where username = $1 and lease_id = $2 and lease_expires_at > now()
          and not $3::boolean and analyzed_at > now() - interval '24 hours'
+     ), removed as (
+       delete from hypeup_discovery_analysis
+       where username = $1 and lease_id = $2 and lease_expires_at > now()
+         and ($3 or analyzed_at is null or analyzed_at <= now() - interval '24 hours')
+       returning username
      )
-     delete from hypeup_discovery_analysis
-     where username = $1 and lease_id = $2 and lease_expires_at > now()
-       and ($3 or analyzed_at is null or analyzed_at <= now() - interval '24 hours')`,
+     delete from hypeup_discovery_benchmark b using removed
+     where $3 and b.username = removed.username`,
     [username, leaseId, knownPrivate],
   );
 }

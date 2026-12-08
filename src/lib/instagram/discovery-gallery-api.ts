@@ -33,14 +33,16 @@ export const getExplorerGallery = createServerFn({ method: "GET" })
       if (data.username) {
         const saved = await readDiscoveryAnalysis(data.username);
         if (saved) {
+          const { withDiscoveryBenchmark } =
+            await import("./discovery-benchmark.server");
           return {
             recent: [],
             nextCursor: null,
-            analysis: {
+            analysis: await withDiscoveryBenchmark({
               ok: true,
               result: saved.result,
               analysis: { analyzedAt: saved.analyzedAt, cached: true },
-            },
+            }),
           };
         }
       }

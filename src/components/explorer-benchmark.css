@@ -1,0 +1,143 @@
+.explorer-benchmark {
+  margin-top: clamp(1.6rem, 4.5vw, 3rem);
+}
+.explorer-benchmark-panel {
+  background: var(--explorer-sheet);
+  border: 1px solid var(--explorer-rule);
+  border-top: 2px solid var(--explorer-ink);
+  padding: clamp(1rem, 3vw, 2rem);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.explorer-benchmark-summary {
+  display: grid;
+  grid-template-columns: minmax(11rem, 1fr) 2fr;
+  align-items: center;
+  gap: 1.6rem;
+  margin-bottom: 1.5rem;
+}
+.explorer-benchmark-label,
+.explorer-benchmark-meta,
+.explorer-benchmark-method p {
+  color: var(--explorer-muted);
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+.explorer-benchmark-score {
+  font-size: clamp(2.8rem, 6vw, 4.4rem);
+  letter-spacing: -0.07em;
+  line-height: 1.05;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.explorer-benchmark-score small {
+  font-size: 1.05rem;
+  margin-left: 0.35rem;
+}
+.explorer-benchmark-summary strong {
+  font-size: 0.95rem;
+}
+.explorer-benchmark-summary .explorer-benchmark-unranked {
+  font-size: 1.6rem;
+}
+.explorer-benchmark-reading {
+  line-height: 1.6;
+  font-weight: 630;
+}
+.explorer-benchmark-meta {
+  margin-top: 0.4rem;
+}
+.explorer-benchmark-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+.explorer-benchmark-table th,
+.explorer-benchmark-table td {
+  padding: 0.65rem 0.35rem;
+  border-bottom: 1px solid var(--explorer-rule);
+}
+.explorer-benchmark-table th:first-child {
+  text-align: left;
+  padding-left: 0;
+}
+.explorer-benchmark-table tbody th {
+  font-weight: 550;
+}
+.explorer-benchmark-table thead,
+.explorer-benchmark-table td:nth-child(3) {
+  color: var(--explorer-muted);
+}
+.explorer-benchmark-note {
+  margin-top: 1rem;
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+.explorer-benchmark-examples {
+  margin-top: 1.5rem;
+}
+.explorer-benchmark-examples h3 {
+  font-size: 1rem;
+  font-weight: 700;
+}
+.explorer-benchmark-examples ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+.explorer-benchmark-examples a {
+  height: 100%;
+  display: grid;
+  align-content: center;
+  grid-template-columns: 1fr auto;
+  padding: 0.7rem;
+  background: var(--explorer-paper);
+}
+.explorer-benchmark-examples a:hover strong,
+.explorer-benchmark-typical:hover {
+  text-decoration: underline;
+}
+.explorer-benchmark-examples a svg {
+  grid-area: 1/2;
+}
+.explorer-benchmark-examples a span {
+  grid-column: 1/-1;
+  font-size: 0.77rem;
+  line-height: 1.45;
+  color: var(--explorer-muted);
+}
+.explorer-benchmark-typical,
+.explorer-benchmark-method summary {
+  min-height: 2.75rem;
+  align-content: center;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.explorer-benchmark-typical {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.explorer-benchmark-method {
+  border-top: 1px solid var(--explorer-rule);
+  margin-top: 0.7rem;
+}
+.explorer-benchmark-method p + p {
+  margin-top: 0.5rem;
+}
+@media (max-width: 640px) {
+  .explorer-benchmark-summary {
+    grid-template-columns: 1fr;
+    gap: 0.7rem;
+    margin-bottom: 1rem;
+  }
+  .explorer-benchmark-examples ul {
+    grid-template-columns: 1fr;
+  }
+  .explorer-benchmark-table {
+    font-size: 0.8rem;
+  }
+}

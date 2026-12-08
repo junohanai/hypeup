@@ -1,3 +1,4 @@
+import type { DiscoveryBenchmark } from "./discovery-benchmark";
 export const DISCOVERY_QUERY_LENGTH = 240;
 export const DISCOVERY_COMPARISON_LIMIT = 4;
 export const DISCOVERY_BATCH_LIMIT = 5;
@@ -39,7 +40,12 @@ export type DiscoveryAnalysis = {
 };
 
 export type DiscoveryResponse =
-  | { ok: true; result: DiscoveryResult; analysis?: DiscoveryAnalysis }
+  | {
+      ok: true;
+      result: DiscoveryResult;
+      analysis?: DiscoveryAnalysis;
+      benchmark?: DiscoveryBenchmark;
+    }
   | {
       ok: false;
       error: string;
