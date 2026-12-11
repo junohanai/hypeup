@@ -46,6 +46,7 @@ test("Instagram sync scopes limit remote reads and preserve saved comment state"
       getMedia,
       upsertMediaBatch,
       updateCommentFlags,
+      saveRule,
     } = await server.ssrLoadModule("/src/lib/hypeup/repo.ts");
     const { syncFromInstagram } = await server.ssrLoadModule(
       "/src/lib/hypeup/actions.server.ts",
@@ -57,6 +58,12 @@ test("Instagram sync scopes limit remote reads and preserve saved comment state"
     const user = await findUserById("operator");
     assert.ok(user);
 
+    // A refresh imports new and old comments even with an active rule, without sending anything.
+    await saveRule(user.id, {
+      name: "Refresh must not send", enabled: true, scope: "ALL", mediaId: null, matchMode: "ANY",
+      keywords: [], excludeKeywords: [], publicReplies: ["reply"], dmMessage: "dm",
+      followersOnly: false, hideComment: false, sortOrder: 0,
+    });
     const timestamp = new Date().toISOString();
     const media = [
       {
@@ -190,7 +197,8 @@ test("Instagram sync scopes limit remote reads and preserve saved comment state"
       calls.map((call) => call.path),
       ["/me/media", "/photo/comments", "/second-photo/comments"],
     );
-    assert.equal(inbox.report.rulesRan, 1);
+    assert.equal(inbox.report.rulesRan, 0);
+    assert.equal((await getComment(user.id, "second-comment")).automationProcessedAt, null);
     assert.equal(inbox.report.comments, 3);
     assert.equal(inbox.comments.length, 4);
     assert.ok(
@@ -199,9 +207,7 @@ test("Instagram sync scopes limit remote reads and preserve saved comment state"
       ),
     );
     assert.ok(
-      events.some(
-        (event) => event.value === 95 && event.detail === "댓글 1 / 1",
-      ),
+      events.some((event) => event.value === 95 && event.label === "댓글 목록 정리 중"),
     );
 
     calls.length = 0;

@@ -5,7 +5,6 @@ import {
   disconnectUser,
   executeRuleOnComment,
   loadDeskHome,
-  processUnprocessedComments,
   privateReply,
   publicReply,
   removeComment,
@@ -199,7 +198,6 @@ export const saveRuleFn = createServerFn({ method: "POST" })
       id: data.id,
       sortOrder: data.sortOrder ?? 0,
     });
-    await processUnprocessedComments(user);
     return { rule: saved };
   });
 

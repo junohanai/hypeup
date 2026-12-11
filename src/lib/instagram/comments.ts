@@ -15,12 +15,15 @@ export async function listMediaComments(token: string, mediaId: string): Promise
   }
 }
 
-export async function replyToComment(token: string, commentId: string, message: string): Promise<{ id: string }> {
-  try {
-    return await graphPost<{ id: string }>(token, `/${commentId}/replies`, { message });
-  } catch {
-    return graphPost<{ id: string }>(token, `/${commentId}/replies`, undefined, { message });
-  }
+export function readCommentOrigin(token: string, commentId: string) {
+  return graphGet<{ id: string; timestamp?: string; parent_id?: string }>(
+    token, `/${encodeURIComponent(commentId)}`, { fields: "id,timestamp,parent_id" }, false,
+  );
+}
+
+export function replyToComment(token: string, commentId: string, message: string): Promise<{ id: string }> {
+  // The first write may have succeeded even when its response is lost.
+  return graphPost<{ id: string }>(token, `/${commentId}/replies`, { message }, undefined, false);
 }
 
 export async function hideComment(token: string, commentId: string, hidden: boolean): Promise<unknown> {

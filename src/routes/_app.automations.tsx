@@ -73,7 +73,7 @@ function AutomationsPage() {
     <div>
       <PageHeader
         title="자동화"
-        description="댓글 조건과 보낼 답글을 정해 두면 Lens가 자동으로 응답합니다."
+        description="자동화를 켠 뒤 새로 달린 댓글에만 응답해요. 껐다가 다시 켜도 이전 댓글에는 보내지 않아요."
         action={
           rules.length ? (
             <button

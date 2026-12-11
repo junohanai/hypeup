@@ -93,3 +93,18 @@ test("parses Facebook-style changes[] payloads", () => {
   });
   assert.equal(events[0]?.commentId, "c2");
 });
+
+test("keeps comment creation, parent and notification times distinct in both webhook shapes", () => {
+  const value = { id: "reply", parent_id: "original", timestamp: "2026-12-10T07:51:20+0000" };
+  for (const entry of [{ field: "comments", value }, { changes: [{ field: "comments", value }] }]) {
+    const [e] = parseWebhookPayload({ entry: [{ ...entry, id: "ig", time: 1796960000 }] });
+    assert.equal(e.timestamp, "2026-12-10T07:51:20.000Z");
+    assert.equal(e.parentId, "original");
+    assert.equal(e.notifiedAt, new Date(1796960000000).toISOString());
+  }
+  const [missing] = parseWebhookPayload({ entry: [{
+    id: "ig", time: 1796960000, field: "comments", value: { id: "c", timestamp: "invalid" },
+  }] });
+  assert.equal(missing.timestamp, null);
+  assert.equal(missing.parentId, null);
+});

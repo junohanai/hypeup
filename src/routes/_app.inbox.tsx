@@ -50,7 +50,7 @@ function InboxPage() {
       onDone(event) {
         if (event.comments) setSnapshot(event.comments);
         const synced = event.report;
-        const summary = `게시물 ${synced.media}개, 댓글 ${synced.comments}개, 룰 실행 ${synced.rulesRan}건`;
+        const summary = `게시물 ${synced.media}개, 댓글 ${synced.comments}개`;
         if (synced.commentErrors.length) {
           setReport(`${summary}. 일부 댓글을 불러오지 못했어요.`);
         } else {
@@ -88,7 +88,7 @@ function InboxPage() {
       {comments.length === 0 ? (
         <EmptyState
           title={copy.emptyComments}
-          body="Instagram에서 새로고침을 누르면 최근 게시물의 댓글을 가져오고, 맞는 룰이 있으면 답글을 보냅니다."
+          body="Instagram에서 새로고침을 눌러 최근 게시물의 댓글을 불러오세요."
           action={
             <RefreshButton busy={busy} onRefresh={refreshInbox} primary />
           }

@@ -3,6 +3,7 @@ import { decryptToken, encryptToken } from "./crypto.server";
 import { DEMO_USER_ID, isDemoMode } from "./env.server";
 import {
   addLog,
+  claimNewComment,
   clearUserToken,
   deleteCommentRow,
   deleteRule,
@@ -37,15 +38,16 @@ import { ensureDemoData } from "./seed";
 import { getSession } from "./session.server";
 import { getFollowerMessages } from "./rule-messages";
 import type { InstagramSyncEvent, InstagramSyncInput, SyncReport } from "./sync-contract";
-import type { CommentItem, MediaItem, RuleItem } from "./types";
-import { deleteComment, hideComment, listMediaComments, replyToComment } from "@/lib/instagram/comments";
-import { graphErrorPayload, koreanError } from "@/lib/instagram/errors";
-import { canPrivateReply, matchRule, pickPublicReply, PRIVATE_REPLY_WINDOW_MS } from "@/lib/instagram/engine";
+import type { CommentItem, MediaItem } from "./types";
+import { deleteComment, hideComment, listMediaComments, readCommentOrigin, replyToComment } from "@/lib/instagram/comments";
+import { graphErrorPayload, InstagramApiError, koreanError } from "@/lib/instagram/errors";
+import { canPrivateReply, matchRule, pickPublicReply } from "@/lib/instagram/engine";
 import { lookupFollower } from "@/lib/instagram/follow";
 import { followGatePayload, parseFollowGatePayload, sameInstagramUsername } from "@/lib/instagram/follow-parse";
 import { sendDirectMessage, sendPrivateReply, subscribeApps } from "@/lib/instagram/messages";
 import { listMyMedia } from "@/lib/instagram/media";
 import type { IgComment } from "@/lib/instagram/types";
+import { instagramTimestamp, type NormalizedCommentEvent } from "@/lib/instagram/webhooks";
 
 export class AuthRequiredError extends Error {
   readonly status = 401;
@@ -249,38 +251,8 @@ export async function syncFromInstagram(
     });
   });
 
-  publish({ type: "progress", label: "댓글 자동화 확인 중", value: 78 });
-  let lastRuleProgress = 77;
-  report.rulesRan = await processUnprocessedComments(user, (checked, total) => {
-    const value = 78 + Math.floor((17 * checked) / total);
-    if (value === lastRuleProgress) return;
-    lastRuleProgress = value;
-    publish({
-      type: "progress",
-      label: "댓글 자동화 확인 중",
-      detail: `댓글 ${checked} / ${total}`,
-      value,
-    });
-  });
+  publish({ type: "progress", label: "댓글 목록 정리 중", value: 95 });
   return { type: "done", report, comments: await listComments(user.id) };
-}
-
-export async function processUnprocessedComments(
-  user: UserRecord,
-  onProgress?: (checked: number, total: number) => void,
-): Promise<number> {
-  const comments = await listComments(user.id, {
-    unprocessedSince: new Date(Date.now() - PRIVATE_REPLY_WINDOW_MS).toISOString(),
-  });
-  if (!comments.length) return 0;
-  const rules = await listRules(user.id);
-  let ran = 0;
-  for (const comment of comments) {
-    await executeRuleOnComment(user, comment, false, rules);
-    ran += 1;
-    onProgress?.(ran, comments.length);
-  }
-  return ran;
 }
 
 export async function loadDeskHome(user: UserRecord) {
@@ -298,9 +270,10 @@ export async function loadDeskHome(user: UserRecord) {
   };
 }
 
-export async function publicReply(user: UserRecord, commentId: string, message: string) {
+export async function publicReply(user: UserRecord, commentId: string, message: string, skipIfAnswered = false) {
   const comment = await getComment(user.id, commentId);
   if (!comment) throw new Error("not_found");
+  if (skipIfAnswered && comment.repliedPublic) return false;
   if (!user.isDemo && !isDemoMode()) {
     const token = plainToken(user);
     if (!token) throw new Error("token_expired");
@@ -328,6 +301,7 @@ export async function publicReply(user: UserRecord, commentId: string, message: 
     mediaId: comment.mediaId,
     message: "공개 대댓글을 보냈습니다.",
   });
+  return true;
 }
 
 export async function privateReply(
@@ -343,7 +317,14 @@ export async function privateReply(
   if (!user.isDemo && !isDemoMode()) {
     const token = plainToken(user);
     if (!token) throw new Error("token_expired");
-    await sendPrivateReply(token, user.igUserId, commentId, message, options?.quickReply);
+    try {
+      await sendPrivateReply(token, user.igUserId, commentId, message, options?.quickReply);
+    } catch (error) {
+      if (error instanceof InstagramApiError && error.subcode === 2534023) {
+        await updateCommentFlags(user.id, commentId, { repliedPrivate: true });
+      }
+      throw error;
+    }
   }
   await updateCommentFlags(user.id, commentId, { repliedPrivate: true });
   await addLog({
@@ -398,11 +379,37 @@ export async function executeRuleOnComment(
   user: UserRecord,
   comment: CommentItem,
   force = false,
-  availableRules?: RuleItem[],
+  notifiedAt: string | null = null,
 ) {
   if (comment.automationProcessedAt && !force) return { skipped: "already" as const };
-  const rules = availableRules ?? (await listRules(user.id));
-  const preview = matchRule(rules, comment, { igUserId: user.igUserId, username: user.username });
+  if (comment.parentId && !force) return { skipped: "reply" as const };
+  const rules = await listRules(user.id);
+  const eligibleAt = (time: string | null) =>
+    time ? rules.filter((rule) => Date.parse(time) > Date.parse(rule.enabledSince)) : [];
+  if (!force && !comment.timestamp) {
+    // Only look up the creation time if this event could actually trigger an enabled rule.
+    if (!matchRule(notifiedAt ? eligibleAt(notifiedAt) : rules, comment, user).rule) {
+      return { skipped: "no_match" as const };
+    }
+    const token = plainToken(user);
+    if (!token) return { skipped: "unknown_time" as const };
+    try {
+      const origin = await readCommentOrigin(token, comment.id);
+      const timestamp = instagramTimestamp(origin.timestamp);
+      if (origin.id !== comment.id || !timestamp) throw new Error("missing_comment_timestamp");
+      await upsertComment(user.id, { ...comment, timestamp, parentId: origin.parent_id ?? null });
+      const verified = await getComment(user.id, comment.id);
+      if (!verified?.timestamp) return { skipped: "unknown_time" as const };
+      if (verified.parentId) return { skipped: "reply" as const };
+      comment = verified;
+    } catch (error) {
+      await addLog({ userId: user.id, type: "ERROR", success: false, commentId: comment.id,
+        mediaId: comment.mediaId, message: "댓글 작성 시각을 확인할 수 없어 자동 응답을 건너뛰었어요.",
+        meta: graphErrorPayload(error) });
+      return { skipped: "unknown_time" as const };
+    }
+  }
+  const preview = matchRule(force ? rules : eligibleAt(comment.timestamp), comment, user);
   if (preview.skippedSelf) return { skipped: "self" as const };
   if (!preview.rule) {
     await addLog({
@@ -417,6 +424,10 @@ export async function executeRuleOnComment(
   }
 
   const rule = preview.rule;
+  if (!force && !(await claimNewComment(user.id, comment.id, rule.id))) {
+    return { skipped: "already" as const };
+  }
+  if (force) await updateCommentFlags(user.id, comment.id, { automationProcessedAt: new Date().toISOString() });
   await addLog({
     userId: user.id,
     type: "MATCH",
@@ -443,7 +454,7 @@ export async function executeRuleOnComment(
     }
   }
 
-  const publicText = pickPublicReply(rule);
+  const publicText = comment.repliedPublic ? null : pickPublicReply(rule);
   if (rule.followersOnly && (publicText || rule.dmMessage)) {
     const known = await findKnownFollower(user.id, comment.igFromUsername);
     let deliverNow = false;
@@ -504,14 +515,13 @@ export async function executeRuleOnComment(
           message: "이미 DM을 보낸 댓글이라 안내 받기 버튼을 보내지 못했습니다.",
         });
       }
-      await updateCommentFlags(user.id, comment.id, { automationProcessedAt: new Date().toISOString() });
       return { skipped: "follower_gate" as const, ruleId: rule.id };
     }
   }
 
   if (publicText) {
     try {
-      await publicReply(user, comment.id, publicText);
+      await publicReply(user, comment.id, publicText, true);
     } catch (error) {
       await addLog({
         userId: user.id,
@@ -541,18 +551,10 @@ export async function executeRuleOnComment(
     }
   }
 
-  await updateCommentFlags(user.id, comment.id, { automationProcessedAt: new Date().toISOString() });
   return { skipped: null, ruleId: rule.id };
 }
 
-export async function ingestWebhookComment(event: {
-  igUserId: string;
-  commentId: string;
-  fromId: string | null;
-  fromUsername: string | null;
-  text: string;
-  mediaId: string | null;
-}) {
+export async function ingestWebhookComment(event: NormalizedCommentEvent) {
   const user = await findUserByIgId(event.igUserId);
   if (!user) return;
   if (!event.mediaId) return;
@@ -570,22 +572,20 @@ export async function ingestWebhookComment(event: {
       commentsCount: null,
     });
   }
-  const existing = await getComment(user.id, event.commentId);
-  if (existing?.automationProcessedAt) return;
   await upsertComment(user.id, {
     id: event.commentId,
     mediaId: event.mediaId,
-    parentId: null,
+    parentId: event.parentId,
     igFromId: event.fromId,
     igFromUsername: event.fromUsername,
     text: event.text,
-    timestamp: new Date().toISOString(),
+    timestamp: event.timestamp,
     hidden: false,
     repliedPublic: false,
     repliedPrivate: false,
   });
   const comment = await getComment(user.id, event.commentId);
-  if (!comment) return;
+  if (!comment || comment.automationProcessedAt) return;
   await addLog({
     userId: user.id,
     type: "WEBHOOK",
@@ -594,7 +594,7 @@ export async function ingestWebhookComment(event: {
     mediaId: comment.mediaId,
     message: "댓글 webhook을 수신했습니다.",
   });
-  await executeRuleOnComment(user, comment);
+  await executeRuleOnComment(user, comment, false, event.notifiedAt);
 }
 
 export async function ingestWebhookMessage(event: {
@@ -609,9 +609,10 @@ export async function ingestWebhookMessage(event: {
   const gates = await listPendingFollowGates(user.id);
   if (gates.length === 0) return;
 
-  const profile = await lookupFollower(token, event.senderId);
   const gateId = parseFollowGatePayload(event.payload);
   const fromButton = gateId ? gates.filter((gate) => gate.id === gateId) : [];
+  if (gateId && !fromButton.length) return;
+  const profile = await lookupFollower(token, event.senderId);
   const named = profile.username
     ? gates.filter((gate) => sameInstagramUsername(gate.igFromUsername, profile.username))
     : [];
@@ -674,8 +675,7 @@ export async function ingestWebhookMessage(event: {
     const publicText = pickPublicReply(rule);
     if (publicText && comment && !comment.repliedPublic) {
       try {
-        await publicReply(user, comment.id, publicText);
-        delivered = true;
+        delivered = await publicReply(user, comment.id, publicText, true);
       } catch (error) {
         await addLog({
           userId: user.id,

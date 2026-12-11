@@ -1,0 +1,358 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { createServer } from "vite";
+
+test("new-comment automation on an isolated database and stub Instagram transport", async (t) => {
+  for (const [k, v] of Object.entries({
+    DATABASE_URL: "",
+    SUPABASE_DB_URL: "",
+    POSTGRES_URL: "",
+    POSTGRES_PRISMA_URL: "",
+    INSTAGRAM_APP_ID: "fixture",
+    APP_ENCRYPTION_KEY: "12".repeat(32),
+  })) {
+    const old = process.env[k];
+    process.env[k] = v;
+    t.after(() => {
+      if (old === undefined) delete process.env[k];
+      else process.env[k] = old;
+    });
+  }
+  const server = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    configFile: false,
+    envDir: false,
+    optimizeDeps: { noDiscovery: true, include: [] },
+    resolve: {
+      alias: { "@": fileURLToPath(new URL("../src", import.meta.url)) },
+    },
+    server: { middlewareMode: true, ws: false, watch: null },
+  });
+  let db;
+  try {
+    const { dbSource, getPglite, getSql } =
+      await server.ssrLoadModule("/src/lib/db.ts");
+    assert.equal(dbSource, "pglite");
+    db = await getPglite();
+    const sql = await getSql();
+    const { encryptToken } = await server.ssrLoadModule(
+      "/src/lib/hypeup/crypto.server.ts",
+    );
+    const {
+      ingestWebhookComment: ingest,
+      executeRuleOnComment,
+      ingestWebhookMessage,
+    } = await server.ssrLoadModule("/src/lib/hypeup/actions.server.ts");
+    const {
+      saveRule,
+      listRules,
+      getComment,
+      findUserById,
+      upsertCommentBatch,
+    } = await server.ssrLoadModule("/src/lib/hypeup/repo.ts");
+    await sql`insert into hypeup_user (id,ig_user_id,username,token_cipher)
+      values ('operator','biz','owner',${encryptToken("fixture-token")})`;
+    const owner = await findUserById("operator");
+    const rule = {
+      id: "rule",
+      name: "안내",
+      enabled: true,
+      scope: "ALL",
+      mediaId: null,
+      matchMode: "CONTAINS",
+      keywords: ["링크"],
+      excludeKeywords: [],
+      publicReplies: ["확인해 주세요"],
+      dmMessage: "안내",
+      hideComment: false,
+      followersOnly: false,
+      sortOrder: 0,
+    };
+    const time = (delta) => new Date(Date.now() + delta).toISOString();
+    const event = (id, patch = {}) => ({
+      igUserId: "biz",
+      commentId: id,
+      fromId: "reader",
+      fromUsername: "reader",
+      text: "링크",
+      mediaId: "post",
+      parentId: null,
+      timestamp: time(1000),
+      notifiedAt: time(1000),
+      ...patch,
+    });
+    const calls = [];
+    const responses = new Map();
+    t.mock.method(globalThis, "fetch", async (input, init) => {
+      const url = new URL(input);
+      assert.equal(url.hostname, "graph.instagram.com");
+      const path = url.pathname.replace(/^\/v\d+\.\d+/, "");
+      const body = init.body ? JSON.parse(init.body) : null;
+      const key = path.endsWith("/messages")
+        ? (body.recipient.comment_id ?? body.recipient.id)
+        : path;
+      calls.push({
+        method: init.method,
+        path,
+        key,
+        fields: url.searchParams.get("fields"),
+      });
+      if (responses.has(key)) return responses.get(key)();
+      if (init.method === "GET")
+        throw new Error("unexpected Instagram read " + path);
+      return Response.json({ id: "sent" });
+    });
+
+    await t.test(
+      "saving has no backlog, stale deliveries cannot send, and a duplicate webhook sends once",
+      async () => {
+        await ingest(event("already-here", { timestamp: time(-60000) }));
+        await saveRule(owner.id, rule);
+        assert.equal(
+          (await getComment(owner.id, "already-here")).automationProcessedAt,
+          null,
+        );
+        await ingest(event("already-here")); // a later delivery must not replace the original timestamp
+        await ingest(event("delayed-old", { timestamp: time(-35000) }));
+        assert.equal(calls.length, 0);
+        const fresh = event("fresh");
+        await Promise.all([ingest(fresh), ingest(fresh)]);
+        await ingest(fresh);
+        assert.deepEqual(
+          calls.map((c) => c.key),
+          ["/fresh/replies", "fresh"],
+        );
+      },
+    );
+    await t.test(
+      "edits preserve the activation boundary and turning a rule back on resets it",
+      async () => {
+        const [initial] = await listRules(owner.id);
+        await saveRule(owner.id, { ...rule, name: "이름 변경" });
+        assert.equal(
+          (await listRules(owner.id))[0].enabledSince,
+          initial.enabledSince,
+        );
+        await saveRule(owner.id, { ...rule, enabled: false });
+        const pausedAt = new Date().toISOString();
+        calls.length = 0;
+        await ingest(event("while-off", { timestamp: pausedAt }));
+        await saveRule(owner.id, rule);
+        const [resumed] = await listRules(owner.id);
+        assert.ok(
+          Date.parse(resumed.enabledSince) > Date.parse(initial.enabledSince),
+        );
+        await ingest(event("while-off", { timestamp: pausedAt }));
+        await ingest(event("at-boundary", { timestamp: resumed.enabledSince }));
+        assert.deepEqual(calls, []);
+        await ingest(event("after-resume"));
+        assert.deepEqual(
+          calls.map((c) => c.key),
+          ["/after-resume/replies", "after-resume"],
+        );
+      },
+    );
+    await t.test(
+      "uses a matching older rule when the higher priority rule was enabled too late",
+      async () => {
+        await sql`update hypeup_rule set enabled_since=now()-interval '2 minutes' where id='rule'`;
+        await saveRule(owner.id, {
+          ...rule,
+          id: "newer",
+          sortOrder: -1,
+          dmMessage: null,
+          publicReplies: ["newer"],
+        });
+        calls.length = 0;
+        await ingest(event("between", { timestamp: time(-60000) }));
+        assert.deepEqual(
+          calls.map((c) => c.key),
+          ["/between/replies", "between"],
+        );
+        await saveRule(owner.id, {
+          ...rule,
+          id: "newer",
+          enabled: false,
+          sortOrder: -1,
+        });
+      },
+    );
+    await t.test(
+      "unknown creation time is checked only for matching events, a notification time alone cannot authorize sending",
+      async () => {
+        const noTime = { timestamp: null, notifiedAt: time(1000) };
+        calls.length = 0;
+        await ingest(event("unmatched", { ...noTime, text: "hi" }));
+        await ingest(
+          event("old-notification", { ...noTime, notifiedAt: time(-300000) }),
+        );
+        assert.deepEqual(calls, []);
+        responses.set("/old-origin", () =>
+          Response.json({ id: "old-origin", timestamp: time(-300000) }),
+        );
+        responses.set("/no-origin", () => Response.json({ id: "no-origin" }));
+        responses.set("/child-origin", () =>
+          Response.json({
+            id: "child-origin",
+            timestamp: time(1000),
+            parent_id: "parent",
+          }),
+        );
+        responses.set("/new-origin", () =>
+          Response.json({ id: "new-origin", timestamp: time(1000) }),
+        );
+        for (const id of [
+          "old-origin",
+          "no-origin",
+          "child-origin",
+          "new-origin",
+        ])
+          await ingest(event(id, noTime));
+        assert.deepEqual(
+          calls.map((c) => c.key),
+          [
+            "/old-origin",
+            "/no-origin",
+            "/child-origin",
+            "/new-origin",
+            "/new-origin/replies",
+            "new-origin",
+          ],
+        );
+        assert.ok(
+          calls
+            .filter((c) => c.method === "GET")
+            .every((c) => c.fields === "id,timestamp,parent_id"),
+        );
+      },
+    );
+    await t.test(
+      "an observed owner reply skips only the public response, without an Instagram lookup",
+      async () => {
+        calls.length = 0;
+        await ingest(
+          event("owner-reply", {
+            fromId: "biz",
+            fromUsername: "owner",
+            parentId: "answered",
+          }),
+        );
+        await ingest(event("answered"));
+        assert.deepEqual(
+          calls.map((c) => c.key),
+          ["answered"],
+        );
+        assert.ok((await getComment(owner.id, "answered")).repliedPublic);
+
+        await ingest(
+          event("known-owner", { fromId: "biz", fromUsername: "owner" }),
+        );
+        // The sync supplies the parent ID while only the earlier webhook supplied the author.
+        await upsertCommentBatch(owner.id, [
+          {
+            id: "known-owner",
+            mediaId: "post",
+            parentId: "imported-parent",
+            igFromId: null,
+            igFromUsername: null,
+            text: "",
+            timestamp: time(1000),
+            hidden: false,
+            repliedPublic: false,
+            repliedPrivate: false,
+          },
+        ]);
+        await ingest(event("imported-parent"));
+        await ingest(event("other-reply", { parentId: "unanswered" }));
+        await ingest(event("unanswered"));
+        assert.deepEqual(
+          calls.map((c) => c.key),
+          ["answered", "imported-parent", "/unanswered/replies", "unanswered"],
+        );
+      },
+    );
+    await t.test(
+      "duplicate private reply is scoped to the comment and recipient-unavailable is separate",
+      async () => {
+        const failure = (subcode) =>
+          Response.json(
+            {
+              error: { code: 100, error_subcode: subcode, message: "fixture" },
+            },
+            { status: 400 },
+          );
+        responses.set("used", () => failure(2534023));
+        responses.set("missing-reader", () => failure(2534014));
+        calls.length = 0;
+        await ingest(event("used"));
+        assert.equal((await getComment(owner.id, "used")).repliedPrivate, true);
+        await executeRuleOnComment(
+          owner,
+          await getComment(owner.id, "used"),
+          true,
+        );
+        await ingest(event("second-post-comment", { mediaId: "second-post" }));
+        await ingest(event("missing-reader"));
+        assert.equal(
+          (await getComment(owner.id, "missing-reader")).repliedPrivate,
+          false,
+        );
+        const { message } = (
+          await sql`select message from hypeup_event_log where comment_id='missing-reader' and type='ERROR'`
+        )[0];
+        assert.match(message, /수신자/);
+        assert.deepEqual(
+          calls.map((c) => c.key),
+          [
+            "/used/replies",
+            "used",
+            "/second-post-comment/replies",
+            "second-post-comment",
+            "/missing-reader/replies",
+            "missing-reader",
+          ],
+        );
+      },
+    );
+    await t.test("a failed public write is never blindly retried", async () => {
+      calls.length = 0;
+      responses.set("/uncertain/replies", () => {
+        throw new Error("response lost");
+      });
+      await ingest(event("uncertain"));
+      assert.deepEqual(
+        calls.map((c) => c.key),
+        ["/uncertain/replies", "uncertain"],
+      );
+    });
+    await t.test(
+      "a follower button from before a pause does not revive after re-enable",
+      async () => {
+        calls.length = 0;
+        await saveRule(owner.id, { ...rule, followersOnly: true });
+        await ingest(event("gate"));
+        const [gate] =
+          await sql`select id from hypeup_follow_gate where comment_id='gate' and status='pending'`;
+        assert.ok(gate);
+        await saveRule(owner.id, {
+          ...rule,
+          enabled: false,
+          followersOnly: true,
+        });
+        await saveRule(owner.id, { ...rule, followersOnly: true });
+        await ingestWebhookMessage({
+          igUserId: "biz",
+          senderId: "reader",
+          payload: "hypeup_follow:" + gate.id,
+        });
+        assert.deepEqual(
+          calls.map((c) => c.key),
+          ["gate"],
+        );
+      },
+    );
+  } finally {
+    await Promise.all([server.close(), db?.close()]);
+  }
+});

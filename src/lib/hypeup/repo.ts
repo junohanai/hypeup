@@ -49,6 +49,7 @@ type CommentRow = {
   timestamp: string | Date | null;
   hidden: boolean;
   replied_public: boolean;
+  has_owner_reply?: boolean;
   replied_private: boolean;
   automation_processed_at: string | Date | null;
   media_caption?: string | null;
@@ -73,6 +74,7 @@ type RuleRow = {
   follow_reminder_message?: string | null;
   follow_button_label?: string | null;
   sort_order: number;
+  enabled_since: string | Date;
   updated_at: string | Date;
 };
 
@@ -152,7 +154,7 @@ function mapComment(row: CommentRow): CommentItem {
     text: row.text,
     timestamp: asIso(row.timestamp),
     hidden: asBool(row.hidden),
-    repliedPublic: asBool(row.replied_public),
+    repliedPublic: asBool(row.replied_public) || asBool(row.has_owner_reply),
     repliedPrivate: asBool(row.replied_private),
     automationProcessedAt: asIso(row.automation_processed_at),
     media: row.media_type
@@ -166,7 +168,9 @@ function mapComment(row: CommentRow): CommentItem {
   };
 }
 
-function mapRule(row: RuleRow): RuleItem {
+type StoredRule = RuleItem & { enabledSince: string };
+
+function mapRule(row: RuleRow): StoredRule {
   return {
     id: row.id,
     name: row.name,
@@ -187,6 +191,7 @@ function mapRule(row: RuleRow): RuleItem {
     followReminderMessage: row.follow_reminder_message ?? null,
     followButtonLabel: row.follow_button_label ?? null,
     sortOrder: Number(row.sort_order ?? 0),
+    enabledSince: new Date(row.enabled_since).toISOString(),
     updatedAt: asIso(row.updated_at) ?? new Date().toISOString(),
   };
 }
@@ -376,6 +381,10 @@ export async function upsertCommentBatch(
         ? {
             ...previous,
             text: comment.text,
+            parentId: comment.parentId ?? previous.parentId,
+            timestamp: previous.timestamp && comment.timestamp
+              ? (Date.parse(previous.timestamp) <= Date.parse(comment.timestamp) ? previous.timestamp : comment.timestamp)
+              : previous.timestamp ?? comment.timestamp,
             repliedPublic: previous.repliedPublic || comment.repliedPublic,
             repliedPrivate: previous.repliedPrivate || comment.repliedPrivate,
             igFromId: comment.igFromId ?? previous.igFromId,
@@ -401,6 +410,8 @@ export async function upsertCommentBatch(
     order by c.id
     on conflict (id) do update set
       text = excluded.text,
+      parent_id = coalesce(hypeup_comment.parent_id, excluded.parent_id),
+      timestamp = least(hypeup_comment.timestamp, excluded.timestamp),
       hidden = hypeup_comment.hidden,
       replied_public = hypeup_comment.replied_public or excluded.replied_public,
       replied_private = hypeup_comment.replied_private or excluded.replied_private,
@@ -413,7 +424,7 @@ export async function upsertCommentBatch(
 
 export async function listComments(
   userId: string,
-  opts: { mediaId?: string; filter?: string; q?: string; unprocessedSince?: string } = {},
+  opts: { mediaId?: string; filter?: string; q?: string } = {},
 ): Promise<CommentItem[]> {
   const sql = await getSql();
   const params: unknown[] = [userId];
@@ -432,11 +443,6 @@ export async function listComments(
     params.push(`%${opts.q}%`);
     where.push(`(c.text ilike $${params.length} or coalesce(c.ig_from_username,'') ilike $${params.length})`);
   }
-  if (opts.unprocessedSince) {
-    params.push(opts.unprocessedSince);
-    where.push(`nullif(c.parent_id, '') is null and c.automation_processed_at is null
-      and (c.timestamp is null or c.timestamp >= $${params.length})`);
-  }
   const rows = await sql.query<CommentRow>(
     `select c.*, m.caption as media_caption, m.thumbnail_url as media_thumb, m.media_type
      from hypeup_comment c
@@ -451,13 +457,29 @@ export async function listComments(
 export async function getComment(userId: string, id: string): Promise<CommentItem | null> {
   const sql = await getSql();
   const rows = await sql.query<CommentRow>(
-    `select c.*, m.caption as media_caption, m.thumbnail_url as media_thumb, m.media_type
+    `select c.*, m.caption as media_caption, m.thumbnail_url as media_thumb, m.media_type,
+       exists (select 1 from hypeup_comment child join hypeup_user owner on owner.id = child.user_id
+         where child.user_id = c.user_id and child.media_id = c.media_id and child.parent_id = c.id
+           and (child.ig_from_id = owner.ig_user_id or lower(child.ig_from_username) = lower(owner.username))
+       ) as has_owner_reply
      from hypeup_comment c
      left join hypeup_media m on m.id = c.media_id
      where c.user_id = $1 and c.id = $2`,
     [userId, id],
   );
   return rows[0] ? mapComment(rows[0]) : null;
+}
+
+export async function claimNewComment(userId: string, commentId: string, ruleId: string): Promise<boolean> {
+  const sql = await getSql();
+  const rows = await sql.query(
+    `update hypeup_comment c set automation_processed_at = now() from hypeup_rule r
+     where c.user_id = $1 and c.id = $2 and r.id = $3 and r.user_id = c.user_id
+       and r.enabled and c.timestamp > r.enabled_since and c.parent_id is null
+       and c.automation_processed_at is null returning c.id`,
+    [userId, commentId, ruleId],
+  );
+  return rows.length > 0;
 }
 
 export async function updateCommentFlags(
@@ -494,7 +516,7 @@ export async function deleteCommentRow(userId: string, id: string): Promise<void
   await sql.query("delete from hypeup_comment where user_id = $1 and id = $2", [userId, id]);
 }
 
-export async function listRules(userId: string): Promise<RuleItem[]> {
+export async function listRules(userId: string): Promise<StoredRule[]> {
   const sql = await getSql();
   const rows = await sql.query<RuleRow>(
     "select * from hypeup_rule where user_id = $1 order by sort_order asc, updated_at desc",

@@ -27,7 +27,8 @@ export function isGraphFieldError(error: unknown): boolean {
 export function koreanError(error: unknown): string {
   if (error instanceof InstagramApiError) {
     if (error.status === 429 || error.code === 4 || error.code === 32) return copy.rateLimited;
-    if (error.subcode === 2534014) return copy.dmDuplicate;
+    if (error.subcode === 2534023) return copy.dmDuplicate;
+    if (error.subcode === 2534014) return copy.dmRecipientUnavailable;
     if (error.code === 10 || error.code === 200) return copy.personalAccount;
     if (/tester|role|not.*authorized/i.test(error.message)) return copy.notTester;
     if (/redirect/i.test(error.message)) return copy.redirectMismatch;

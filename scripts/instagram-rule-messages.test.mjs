@@ -76,18 +76,6 @@ test("rule-specific follower messages persist and reach each step of the gate", 
       likeCount: null,
       commentsCount: 1,
     });
-    await upsertComment(author.id, {
-      id: "comment",
-      mediaId: "photo",
-      parentId: null,
-      igFromId: "comment-author",
-      igFromUsername: "reader",
-      text: "링크",
-      timestamp,
-      hidden: false,
-      repliedPublic: false,
-      repliedPrivate: false,
-    });
 
     const base = {
       id: "rule",
@@ -115,6 +103,11 @@ test("rule-specific follower messages persist and reach each step of the gate", 
     const rule = await getRule(author.id, base.id);
     assert.equal(rule.name, "안내 수정");
     assert.equal(rule.followButtonLabel, "확인하기");
+    await upsertComment(author.id, {
+      id: "comment", mediaId: "photo", parentId: null, igFromId: "comment-author",
+      igFromUsername: "reader", text: "링크", timestamp: new Date().toISOString(),
+      hidden: false, repliedPublic: false, repliedPrivate: false,
+    });
 
     let following = false;
     const messages = [];

@@ -29,7 +29,7 @@ export async function sendDirectMessage(
   return graphPost(token, `/${igUserId}/messages`, {
     recipient: { id: recipientId },
     message: messageBody(text, quickReply),
-  });
+  }, undefined, false);
 }
 
 export async function sendPrivateReply(
@@ -42,7 +42,7 @@ export async function sendPrivateReply(
   return graphPost(token, `/${igUserId}/messages`, {
     recipient: { comment_id: commentId },
     message: messageBody(text, quickReply),
-  });
+  }, undefined, false);
 }
 
 export async function subscribeApps(token: string, igUserId: string): Promise<{ success?: boolean }> {

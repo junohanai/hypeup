@@ -34,7 +34,8 @@ export const Route = createFileRoute("/api/webhooks/instagram")({
           return new Response("ok", { status: 200 });
         }
         const events = parseWebhookPayload(payload);
-        for (const event of events) {
+        // A batch can contain an owner's reply together with its parent comment.
+        for (const event of [...events.filter((e) => e.parentId), ...events.filter((e) => !e.parentId)]) {
           try {
             await ingestWebhookComment(event);
           } catch (error) {

@@ -15,7 +15,9 @@ export type NormalizedCommentEvent = {
   fromUsername: string | null;
   text: string;
   mediaId: string | null;
-  timestamp: number | null;
+  parentId: string | null;
+  timestamp: string | null;
+  notifiedAt: string | null;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -39,8 +41,16 @@ export function verifyWebhookSignature(rawBody: string, header: string | null, s
   }
 }
 
-function fromValue(value: Record<string, unknown>, igUserId: string): NormalizedCommentEvent | null {
-  const id = typeof value.id === "string" ? value.id : null;
+export function instagramTimestamp(value: unknown): string | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const epoch = typeof value === "number" || /^\d+$/.test(value) ? Number(value) : null;
+  const ms = epoch === null ? Date.parse(String(value)) : epoch < 1e12 ? epoch * 1000 : epoch;
+  const date = new Date(ms);
+  return Number.isFinite(date.getTime()) && ms > 0 ? date.toISOString() : null;
+}
+
+function fromValue(value: Record<string, unknown>, igUserId: string, entryTime: unknown): NormalizedCommentEvent | null {
+  const id = typeof value.id === "string" ? value.id : typeof value.comment_id === "string" ? value.comment_id : null;
   if (!id) return null;
   const from = asRecord(value.from);
   const media = asRecord(value.media);
@@ -51,7 +61,10 @@ function fromValue(value: Record<string, unknown>, igUserId: string): Normalized
     fromUsername: typeof from?.username === "string" ? from.username : null,
     text: typeof value.text === "string" ? value.text : "",
     mediaId: typeof media?.id === "string" ? media.id : typeof value.media_id === "string" ? value.media_id : null,
-    timestamp: typeof value.time === "number" ? value.time : null,
+    parentId: typeof value.parent_id === "string" ? value.parent_id : null,
+    timestamp: instagramTimestamp(value.timestamp),
+    // A notification can be delayed or replayed. This time can rule a comment out, never rule it in.
+    notifiedAt: instagramTimestamp(entryTime) ?? instagramTimestamp(value.time),
   };
 }
 
@@ -68,7 +81,7 @@ export function parseWebhookPayload(payload: unknown): NormalizedCommentEvent[] 
     if (!igUserId) continue;
 
     if (record.field === "comments" && asRecord(record.value)) {
-      const event = fromValue(asRecord(record.value)!, igUserId);
+      const event = fromValue(asRecord(record.value)!, igUserId, record.time);
       if (event) events.push(event);
     }
 
@@ -79,7 +92,7 @@ export function parseWebhookPayload(payload: unknown): NormalizedCommentEvent[] 
       if (changeRecord.field !== "comments") continue;
       const value = asRecord(changeRecord.value);
       if (!value) continue;
-      const event = fromValue(value, igUserId);
+      const event = fromValue(value, igUserId, record.time);
       if (event) events.push(event);
     }
   }

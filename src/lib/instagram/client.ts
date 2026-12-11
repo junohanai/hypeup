@@ -71,8 +71,8 @@ function graphUrl(path: string, search: Record<string, string> = {}, token?: str
   return url;
 }
 
-export async function graphGet<T>(token: string, path: string, search: Record<string, string> = {}): Promise<T> {
-  return (await igFetch(graphUrl(path, search, token).toString(), { method: "GET" }, { token })) as T;
+export async function graphGet<T>(token: string, path: string, search: Record<string, string> = {}, retryOnRateLimit = true): Promise<T> {
+  return (await igFetch(graphUrl(path, search, token).toString(), { method: "GET" }, { token, retryOnRateLimit })) as T;
 }
 
 export async function graphPost<T>(
@@ -80,12 +80,13 @@ export async function graphPost<T>(
   path: string,
   body?: unknown,
   search: Record<string, string> = {},
+  retryOnRateLimit = true,
 ): Promise<T> {
   const url = graphUrl(path, search, token);
   return (await igFetch(
     url.toString(),
     { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) },
-    { token },
+    { token, retryOnRateLimit },
   )) as T;
 }
 
