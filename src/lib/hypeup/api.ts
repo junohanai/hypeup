@@ -27,6 +27,7 @@ import {
 } from "./repo";
 import { clearSessionCookie } from "./session.server";
 import { DM_TEXT_LIMIT, dmTextBytes, FOLLOW_BUTTON_LABEL_LIMIT } from "./rule-messages";
+import { finishRecentCommentsWithoutTransport } from "./recent-comments.server";
 import { koreanError } from "@/lib/instagram/errors";
 import { matchRule } from "@/lib/instagram/engine";
 import type { RuleItem } from "./types";
@@ -41,6 +42,7 @@ const ruleSchema = z.object({
   id: z.string().optional(),
   name: z.string().min(1).max(80),
   enabled: z.boolean(),
+  includeRecentComments: z.boolean().optional(),
   scope: z.enum(["ALL", "MEDIA"]),
   mediaId: z.string().nullable(),
   matchMode: z.enum(["ANY", "CONTAINS", "EXACT", "REGEX"]),
@@ -197,7 +199,10 @@ export const saveRuleFn = createServerFn({ method: "POST" })
       followButtonLabel: data.followButtonLabel,
       id: data.id,
       sortOrder: data.sortOrder ?? 0,
-    });
+    }, data.includeRecentComments === true);
+    if (data.enabled && data.includeRecentComments) {
+      await finishRecentCommentsWithoutTransport(user.id, saved.id);
+    }
     return { rule: saved };
   });
 

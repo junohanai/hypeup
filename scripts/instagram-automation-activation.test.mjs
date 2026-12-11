@@ -51,6 +51,8 @@ test("new-comment automation on an isolated database and stub Instagram transpor
       findUserById,
       upsertCommentBatch,
     } = await server.ssrLoadModule("/src/lib/hypeup/repo.ts");
+    const { processRecentComments, finishRecentCommentsWithoutTransport } =
+      await server.ssrLoadModule("/src/lib/hypeup/recent-comments.server.ts");
     await sql`insert into hypeup_user (id,ig_user_id,username,token_cipher)
       values ('operator','biz','owner',${encryptToken("fixture-token")})`;
     const owner = await findUserById("operator");
@@ -352,6 +354,155 @@ test("new-comment automation on an isolated database and stub Instagram transpor
         );
       },
     );
+    const recentRule = { ...rule, id: "retro", scope: "MEDIA", mediaId: "retro-post",
+      name: "최근 댓글", excludeKeywords: ["제외"], publicReplies: ["확인했어요"], followersOnly: false };
+    await sql`insert into hypeup_media (id,user_id,media_type) values
+      ('retro-post','operator','IMAGE'), ('elsewhere','operator','IMAGE')`;
+    const recent = (id, patch = {}) => ({
+      id, mediaId: "retro-post", parentId: null, igFromId: "visitor", igFromUsername: "visitor",
+      text: "링크", timestamp: time(-60000), hidden: false, repliedPublic: false, repliedPrivate: false, ...patch,
+    });
+    async function ticketFor(ruleId) {
+      const [row] = await sql.query(`update hypeup_rule_backfill
+        set wake_ticket=gen_random_uuid(), available_at=now()+interval '2 minutes' where rule_id=$1 returning wake_ticket`, [ruleId]);
+      return row?.wake_ticket;
+    }
+    const jobs = (id) => sql.query("select rule_id,position from hypeup_rule_backfill where rule_id=$1", [id]);
+
+    await t.test("24h is opt-in on activation only; save, refresh, stale retry and later re-enable do not opt in", async () => {
+      await upsertCommentBatch(owner.id, [recent("retro-no-default")]);
+      calls.length = 0;
+      await saveRule(owner.id, { ...recentRule, enabled: false }, true);
+      await saveRule(owner.id, recentRule);
+      await saveRule(owner.id, { ...recentRule, name: "edit" }, true);
+      assert.deepEqual(await jobs(recentRule.id), []);
+      await saveRule(owner.id, { ...recentRule, enabled: false });
+      await saveRule(owner.id, recentRule, true);
+      const ticket = await ticketFor(recentRule.id);
+      assert.ok(ticket);
+      const [persisted] = await sql`select include_recent_comments from hypeup_rule where id='retro'`;
+      assert.equal(persisted.include_recent_comments, false);
+      await saveRule(owner.id, { ...recentRule, enabled: false });
+      await saveRule(owner.id, recentRule);
+      assert.equal(await processRecentComments(ticket), false);
+      await finishRecentCommentsWithoutTransport(owner.id, recentRule.id);
+      assert.deepEqual(calls, []);
+      await saveRule(owner.id, { ...recentRule, enabled: false });
+    });
+
+    await t.test("checked creation freezes the 24h window and finishes several batches once, with no Instagram reads", async () => {
+      const id = "retro-window";
+      const batchRule = { ...recentRule, id };
+      const expected = ["retro-no-default", "retro-boundary", "retro-at-start", "retro-plain", "retro-other-child",
+        ...Array.from({ length: 18 }, (_, i) => "retro-bulk-" + i)];
+      const blocked = [
+        recent("retro-too-old"), recent("retro-future"), recent("retro-unknown-time", { timestamp: null }),
+        recent("retro-unknown-author", { igFromId: null, igFromUsername: null }),
+        recent("retro-self", { igFromId: "biz" }), recent("retro-self-name", { igFromUsername: "OWNER" }),
+        recent("retro-has-owner"), recent("retro-owner-child", { parentId: "retro-has-owner", igFromUsername: "OwNeR" }),
+        recent("retro-has-unknown-child"), recent("retro-unidentified", { parentId: "retro-has-unknown-child", igFromId: null, igFromUsername: null }),
+        recent("retro-public-flag", { repliedPublic: true }), recent("retro-private-flag", { repliedPrivate: true }),
+        recent("retro-processed", { automationProcessedAt: time(-25000) }),
+        recent("retro-nested", { parentId: "retro-plain" }), recent("retro-excluded", { text: "링크 제외" }),
+        recent("retro-unmatched", { text: "옷" }), recent("retro-other-post", { mediaId: "elsewhere" }),
+        recent("retro-reply-arrives"), recent("retro-not-owner", { parentId: "retro-other-child" }),
+      ];
+      await sql`begin`;
+      try {
+        await upsertCommentBatch(owner.id, [...expected.map((x) => recent(x)), ...blocked]);
+        await sql`update hypeup_comment set timestamp=now()-interval '24 hours' where id='retro-boundary'`;
+        await sql`update hypeup_comment set timestamp=now()-interval '24 hours 0.001 seconds' where id='retro-too-old'`;
+        await sql`update hypeup_comment set timestamp=now() where id='retro-at-start'`;
+        await sql`update hypeup_comment set timestamp=now()+interval '0.001 seconds' where id='retro-future'`;
+        await saveRule(owner.id, batchRule, true);
+        await sql`commit`;
+      } catch (e) { await sql`rollback`; throw e; }
+      await upsertCommentBatch(owner.id, [
+        recent("retro-late-child", { parentId: "retro-reply-arrives", igFromId: "biz" }),
+        recent("retro-imported-later"),
+      ]);
+      calls.length = 0;
+      await finishRecentCommentsWithoutTransport("someone-else", id);
+      assert.deepEqual(calls, []);
+      await saveRule(owner.id, batchRule, true); // Retry of confirmation cannot replace the snapshot.
+      const ticket = await ticketFor(id);
+      const results = await Promise.all([processRecentComments(ticket), processRecentComments(ticket)]);
+      assert.deepEqual(results.sort(), [false, true]);
+      assert.ok((await jobs(id))[0].position > 0);
+      await finishRecentCommentsWithoutTransport(owner.id, id);
+      await finishRecentCommentsWithoutTransport(owner.id, id);
+      assert.deepEqual(await jobs(id), []);
+      assert.deepEqual(calls.filter((c) => c.method === "GET"), []);
+      assert.deepEqual(calls.filter((c) => c.path.endsWith("/messages")).map((c) => c.key).sort(), [...expected].sort());
+      assert.deepEqual(calls.filter((c) => c.path.endsWith("/replies")).map((c) => c.path).sort(),
+        expected.map((x) => "/" + x + "/replies").sort());
+      assert.equal((await getComment(owner.id, "retro-reply-arrives")).automationProcessedAt, null);
+      await saveRule(owner.id, { ...batchRule, enabled: false });
+    });
+
+    await t.test("editing the audience cancels outstanding work and a new unchecked activation cannot replay it", async () => {
+      const id = "retro-edited", draft = { ...recentRule, id };
+      await saveRule(owner.id, draft, true);
+      const ticket = await ticketFor(id);
+      await saveRule(owner.id, { ...draft, matchMode: "ANY" }, true);
+      assert.deepEqual(await jobs(id), []);
+      assert.equal(await processRecentComments(ticket), false);
+      await saveRule(owner.id, { ...draft, enabled: false });
+      await saveRule(owner.id, draft);
+      assert.deepEqual(await jobs(id), []);
+    });
+
+    await t.test("an owner reply while a retrospective comment waits for a follower button stops the remaining actions", async () => {
+      const id = "retro-follow", draft = { ...recentRule, id, followersOnly: true, keywords: ["팔로우 확인"] };
+      await upsertCommentBatch(owner.id, [recent("retro-wait", { text: "팔로우 확인" })]);
+      calls.length = 0;
+      await saveRule(owner.id, draft, true);
+      await finishRecentCommentsWithoutTransport(owner.id, id);
+      assert.deepEqual(calls.map((c) => c.key), ["retro-wait"]);
+      const [g] = await sql`select id from hypeup_follow_gate where comment_id='retro-wait' and from_recent_comments`;
+      assert.ok(g);
+      await upsertCommentBatch(owner.id, [recent("retro-wait-child", { parentId: "retro-wait", igFromUsername: "OWNER" })]);
+      responses.set("/retro-reader", () => Response.json({ username: "visitor", is_user_follow_business: true }));
+      await ingestWebhookMessage({ igUserId: "biz", senderId: "retro-reader", payload: "hypeup_follow:" + g.id });
+      assert.deepEqual(calls.filter((c) => c.method === "POST").map((c) => c.key), ["retro-wait"]);
+      assert.equal((await sql.query("select status from hypeup_follow_gate where id=$1", [g.id]))[0].status, "skipped");
+    });
+
+    await t.test("hosted delivery uses a one-use ticket, recovers a lost wake and finishes after the page is closed", async () => {
+      await sql`create schema net`;
+      await sql`create table test_outbox (id bigserial primary key, target text, ticket uuid)`;
+      await sql.query(`create function net.http_post(text,jsonb,jsonb,jsonb,integer) returns bigint language sql as $$
+        insert into public.test_outbox(target,ticket) values ($1,substring($4->>'Authorization' from 8)::uuid) returning id $$`);
+      await sql`insert into hypeup_media (id,user_id,media_type) values ('wake-post','operator','IMAGE')`;
+      const id = "retro-hosted", draft = { ...recentRule, id, mediaId: "wake-post", followersOnly: false };
+      const originals = Array.from({ length: 15 }, (_, i) => recent("hosted-" + i, { mediaId: "wake-post" }));
+      await upsertCommentBatch(owner.id, originals);
+      await saveRule(owner.id, { ...draft, enabled: false });
+      await sql`select wake_hypeup_rule_backfill()`;
+      assert.deepEqual(await sql`select id from test_outbox`, []);
+      calls.length = 0;
+      await saveRule(owner.id, draft, true);
+      const [first] = await sql`select target,ticket from test_outbox`;
+      assert.equal(first.target, "https://www.lens4u.here/api/cron/comment-backfill");
+      await finishRecentCommentsWithoutTransport(owner.id, id);
+      await saveRule(owner.id, draft, true);
+      await sql`select wake_hypeup_rule_backfill()`;
+      assert.equal((await sql`select id from test_outbox`).length, 1);
+      assert.deepEqual(calls, []);
+      await sql`update hypeup_rule_backfill set available_at=now()-interval '1 second' where rule_id='retro-hosted'`;
+      await sql`select wake_hypeup_rule_backfill()`;
+      const [retry] = await sql`select ticket from test_outbox order by id desc limit 1`;
+      assert.equal(await processRecentComments(first.ticket), false);
+      assert.equal(await processRecentComments(retry.ticket), true);
+      const [next] = await sql`select ticket from test_outbox order by id desc limit 1`;
+      assert.notEqual(next.ticket, retry.ticket);
+      assert.equal(await processRecentComments(retry.ticket), false);
+      assert.equal(await processRecentComments(next.ticket), true);
+      assert.deepEqual(await jobs(id), []);
+      assert.equal(calls.filter((c) => c.path.endsWith("/messages")).length, 15);
+      assert.equal(calls.filter((c) => c.path.endsWith("/replies")).length, 15);
+      assert.equal((await sql`select id from test_outbox`).length, 3);
+    });
   } finally {
     await Promise.all([server.close(), db?.close()]);
   }

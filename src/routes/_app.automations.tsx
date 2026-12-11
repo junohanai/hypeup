@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
+import * as AlertDialog from "@radix-ui/react-alert-dialog";
 import { Pencil, Plus, Trash2, X, Zap } from "lucide-react";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -35,9 +36,12 @@ function AutomationsPage() {
     rule: RuleItem | null;
   }>({ open: false, rule: null });
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [activation, setActivation] = useState<{ draft: RuleDraft; fromEditor: boolean } | null>(null);
+  const newRuleId = useRef("");
 
   function openEditor(rule: RuleItem | null, trigger: HTMLButtonElement) {
     openButton.current = trigger;
+    if (!rule) newRuleId.current = crypto.randomUUID();
     setEditor({ open: true, rule });
   }
 
@@ -46,7 +50,11 @@ function AutomationsPage() {
   }
 
   async function persist(draft: RuleDraft) {
-    await saveRuleFn({ data: { ...draft, id: draft.id || undefined } });
+    if (draft.enabled && !editor.rule?.enabled) {
+      setActivation({ draft: { ...draft, id: draft.id || newRuleId.current }, fromEditor: true });
+      return;
+    }
+    await saveRuleFn({ data: { ...draft, id: draft.id || newRuleId.current } });
     toast.success("룰을 저장했습니다.");
     closeEditor();
     await router.invalidate();
@@ -73,7 +81,7 @@ function AutomationsPage() {
     <div>
       <PageHeader
         title="자동화"
-        description="자동화를 켠 뒤 새로 달린 댓글에만 응답해요. 껐다가 다시 켜도 이전 댓글에는 보내지 않아요."
+        description="자동화를 켜면 그때부터 새로 달리는 댓글에 응답해요."
         action={
           rules.length ? (
             <button
@@ -135,11 +143,15 @@ function AutomationsPage() {
                     label={`${rule.name} 룰 켜기`}
                     checked={rule.enabled}
                     disabled={pendingId !== null}
-                    onChange={(enabled) =>
-                      void updateRule(rule.id, () =>
-                        saveRuleFn({ data: { ...rule, enabled } }),
-                      )
-                    }
+                    onChange={(enabled) => {
+                      if (enabled) {
+                        openButton.current = document.activeElement instanceof HTMLButtonElement
+                          ? document.activeElement : null;
+                        setActivation({ draft: { ...rule, enabled: true }, fromEditor: false });
+                      } else {
+                        void updateRule(rule.id, () => saveRuleFn({ data: { ...rule, enabled: false } }));
+                      }
+                    }}
                   />
                 </div>
                 {rule.keywords.length ? (
@@ -270,6 +282,91 @@ function AutomationsPage() {
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+      {activation && (
+        <ActivateRuleDialog
+          name={activation.draft.name}
+          onCancel={() => setActivation(null)}
+          onConfirm={async (includeRecentComments) => {
+            await saveRuleFn({ data: { ...activation.draft, includeRecentComments } });
+            if (activation.fromEditor) closeEditor();
+            setActivation(null);
+            toast.success(includeRecentComments ? "자동화를 켰어요. 최근 24시간 댓글도 확인할게요." : "자동화를 켰어요.");
+            await router.invalidate();
+          }}
+          onCloseFocus={() => {
+            if (!activation.fromEditor) openButton.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+function ActivateRuleDialog({ name, onCancel, onConfirm, onCloseFocus }: {
+  name: string;
+  onCancel: () => void;
+  onConfirm: (includeRecentComments: boolean) => Promise<void>;
+  onCloseFocus: () => void;
+}) {
+  const [recent, setRecent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const submitting = useRef(false);
+  const opener = useRef<HTMLElement | null>(null);
+  async function confirm() {
+    if (submitting.current) return;
+    submitting.current = true;
+    setBusy(true);
+    setError(false);
+    try {
+      await onConfirm(recent);
+    } catch {
+      submitting.current = false;
+      setBusy(false);
+      setError(true);
+    }
+  }
+  return (
+    <AlertDialog.Root open onOpenChange={(open) => { if (!open && !submitting.current) onCancel(); }}>
+      <AlertDialog.Portal>
+        <AlertDialog.Overlay className="lens-overlay z-[70]" />
+        <AlertDialog.Content
+          className="lens-sheet fixed inset-0 z-[80] m-auto h-fit max-h-[calc(100dvh-32px)] w-[calc(100%-32px)] max-w-[420px] overflow-y-auto p-5 sm:p-6"
+          onOpenAutoFocus={() => {
+            opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (opener.current?.isConnected && !opener.current.closest('[data-state="closed"]')) {
+              opener.current.focus({ preventScroll: true });
+            } else onCloseFocus();
+          }}
+          aria-busy={busy}
+        >
+          <AlertDialog.Title className="text-xl font-bold tracking-tight">자동화를 켤까요?</AlertDialog.Title>
+          <AlertDialog.Description className="mt-2 text-sm leading-6 text-muted break-words">
+            지금부터 새로 달리는 댓글에 ‘{name}’ 룰을 적용해요.
+          </AlertDialog.Description>
+          <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-md border border-border px-3.5 py-3">
+            <input type="checkbox" checked={recent} disabled={busy} onChange={(e) => setRecent(e.target.checked)}
+              aria-labelledby="include-recent-label" aria-describedby="include-recent-help"
+              className="mt-0.5 size-5 shrink-0 accent-[var(--color-accent)]" />
+            <span>
+              <span id="include-recent-label" className="block text-sm font-semibold">최근 24시간 댓글도 처리</span>
+              <span id="include-recent-help" className="mt-1 block text-sm leading-5 text-muted">
+                댓글함에 있는 미처리 댓글을 이번 한 번만 확인해요. 내가 썼거나 이미 답글·DM을 보낸 댓글은 건너뛰어요.
+              </span>
+            </span>
+          </label>
+          {error && <p className="mt-3 text-sm text-danger" role="alert">{copy.genericError}</p>}
+          <div className="mt-5 grid grid-cols-2 gap-2">
+            <AlertDialog.Cancel disabled={busy} className="lens-button lens-button-secondary">취소</AlertDialog.Cancel>
+            <button type="button" disabled={busy} onClick={() => void confirm()} className="lens-button lens-button-primary">
+              {busy ? "켜는 중…" : "자동화 켜기"}
+            </button>
+          </div>
+        </AlertDialog.Content>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
   );
 }

@@ -40,6 +40,7 @@ import { Route as AppPostsIndexRouteImport } from './routes/_app.posts.index'
 import { Route as AppPostsIdRouteImport } from './routes/_app.posts.$id'
 import { Route as ApiAuthInstagramRouteImport } from './routes/api/auth/instagram'
 import { Route as ApiAuthLogoutRouteImport } from './routes/api/auth/logout'
+import { Route as ApiCronCommentBackfillRouteImport } from './routes/api/cron/comment-backfill'
 import { Route as ApiCronDiscoveryRosterRouteImport } from './routes/api/cron/discovery-roster'
 import { Route as ApiCronDiscoveryRosterWakeRouteImport } from './routes/api/cron/discovery-roster-wake'
 import { Route as ApiCronRefreshTokensRouteImport } from './routes/api/cron/refresh-tokens'
@@ -209,6 +210,11 @@ const ApiAuthLogoutRoute = ApiAuthLogoutRouteImport.update({
   path: '/api/auth/logout',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiCronCommentBackfillRoute = ApiCronCommentBackfillRouteImport.update({
+  id: '/api/cron/comment-backfill',
+  path: '/api/cron/comment-backfill',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiCronDiscoveryRosterRoute = ApiCronDiscoveryRosterRouteImport.update({
   id: '/api/cron/discovery-roster',
   path: '/api/cron/discovery-roster',
@@ -311,6 +317,7 @@ export interface FileRoutesByFullPath {
   '/posts/$id': typeof AppPostsIdRoute
   '/api/auth/instagram': typeof ApiAuthInstagramRouteWithChildren
   '/api/auth/logout': typeof ApiAuthLogoutRoute
+  '/api/cron/comment-backfill': typeof ApiCronCommentBackfillRoute
   '/api/cron/discovery-roster': typeof ApiCronDiscoveryRosterRoute
   '/api/cron/discovery-roster-wake': typeof ApiCronDiscoveryRosterWakeRoute
   '/api/cron/refresh-tokens': typeof ApiCronRefreshTokensRoute
@@ -355,6 +362,7 @@ export interface FileRoutesByTo {
   '/posts/$id': typeof AppPostsIdRoute
   '/api/auth/instagram': typeof ApiAuthInstagramRouteWithChildren
   '/api/auth/logout': typeof ApiAuthLogoutRoute
+  '/api/cron/comment-backfill': typeof ApiCronCommentBackfillRoute
   '/api/cron/discovery-roster': typeof ApiCronDiscoveryRosterRoute
   '/api/cron/discovery-roster-wake': typeof ApiCronDiscoveryRosterWakeRoute
   '/api/cron/refresh-tokens': typeof ApiCronRefreshTokensRoute
@@ -403,6 +411,7 @@ export interface FileRoutesById {
   '/_app/posts/$id': typeof AppPostsIdRoute
   '/api/auth/instagram': typeof ApiAuthInstagramRouteWithChildren
   '/api/auth/logout': typeof ApiAuthLogoutRoute
+  '/api/cron/comment-backfill': typeof ApiCronCommentBackfillRoute
   '/api/cron/discovery-roster': typeof ApiCronDiscoveryRosterRoute
   '/api/cron/discovery-roster-wake': typeof ApiCronDiscoveryRosterWakeRoute
   '/api/cron/refresh-tokens': typeof ApiCronRefreshTokensRoute
@@ -451,6 +460,7 @@ export interface FileRouteTypes {
     | '/posts/$id'
     | '/api/auth/instagram'
     | '/api/auth/logout'
+    | '/api/cron/comment-backfill'
     | '/api/cron/discovery-roster'
     | '/api/cron/discovery-roster-wake'
     | '/api/cron/refresh-tokens'
@@ -495,6 +505,7 @@ export interface FileRouteTypes {
     | '/posts/$id'
     | '/api/auth/instagram'
     | '/api/auth/logout'
+    | '/api/cron/comment-backfill'
     | '/api/cron/discovery-roster'
     | '/api/cron/discovery-roster-wake'
     | '/api/cron/refresh-tokens'
@@ -542,6 +553,7 @@ export interface FileRouteTypes {
     | '/_app/posts/$id'
     | '/api/auth/instagram'
     | '/api/auth/logout'
+    | '/api/cron/comment-backfill'
     | '/api/cron/discovery-roster'
     | '/api/cron/discovery-roster-wake'
     | '/api/cron/refresh-tokens'
@@ -575,6 +587,7 @@ export interface RootRouteChildren {
   BrandIndexRoute: typeof BrandIndexRoute
   ApiAuthInstagramRoute: typeof ApiAuthInstagramRouteWithChildren
   ApiAuthLogoutRoute: typeof ApiAuthLogoutRoute
+  ApiCronCommentBackfillRoute: typeof ApiCronCommentBackfillRoute
   ApiCronDiscoveryRosterRoute: typeof ApiCronDiscoveryRosterRoute
   ApiCronDiscoveryRosterWakeRoute: typeof ApiCronDiscoveryRosterWakeRoute
   ApiCronRefreshTokensRoute: typeof ApiCronRefreshTokensRoute
@@ -808,6 +821,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthLogoutRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/cron/comment-backfill': {
+      id: '/api/cron/comment-backfill'
+      path: '/api/cron/comment-backfill'
+      fullPath: '/api/cron/comment-backfill'
+      preLoaderRoute: typeof ApiCronCommentBackfillRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/cron/discovery-roster': {
       id: '/api/cron/discovery-roster'
       path: '/api/cron/discovery-roster'
@@ -999,6 +1019,7 @@ const rootRouteChildren: RootRouteChildren = {
   BrandIndexRoute: BrandIndexRoute,
   ApiAuthInstagramRoute: ApiAuthInstagramRouteWithChildren,
   ApiAuthLogoutRoute: ApiAuthLogoutRoute,
+  ApiCronCommentBackfillRoute: ApiCronCommentBackfillRoute,
   ApiCronDiscoveryRosterRoute: ApiCronDiscoveryRosterRoute,
   ApiCronDiscoveryRosterWakeRoute: ApiCronDiscoveryRosterWakeRoute,
   ApiCronRefreshTokensRoute: ApiCronRefreshTokensRoute,

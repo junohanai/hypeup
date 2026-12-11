@@ -537,6 +537,7 @@ export async function getRule(userId: string, id: string): Promise<RuleItem | nu
 export async function saveRule(
   userId: string,
   rule: Omit<RuleItem, "updatedAt" | "id"> & { id?: string },
+  includeRecentComments = false,
 ): Promise<RuleItem> {
   const sql = await getSql();
   const id = rule.id && rule.id !== "new" ? rule.id : newId();
@@ -544,11 +545,12 @@ export async function saveRule(
     `insert into hypeup_rule (
       id, user_id, name, enabled, scope, media_id, match_mode, keywords, exclude_keywords,
       public_replies, dm_message, hide_comment, followers_only, sort_order,
-      follow_opening_message, follow_reminder_message, follow_button_label, updated_at
-    ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, now())
+      follow_opening_message, follow_reminder_message, follow_button_label, include_recent_comments, updated_at
+    ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$21, now())
     on conflict (id) do update set
       name = excluded.name,
       enabled = excluded.enabled,
+      include_recent_comments = excluded.include_recent_comments,
       scope = excluded.scope,
       media_id = excluded.media_id,
       match_mode = excluded.match_mode,
@@ -586,6 +588,7 @@ export async function saveRule(
       rule.followOpeningMessage !== undefined,
       rule.followReminderMessage !== undefined,
       rule.followButtonLabel !== undefined,
+      rule.enabled && includeRecentComments,
     ],
   );
   if (!saved) throw new Error("Failed to save rule");
@@ -599,6 +602,7 @@ export type FollowGateRecord = {
   ruleId: string;
   igFromUsername: string | null;
   status: string;
+  fromRecentComments: boolean;
 };
 
 export async function upsertFollowGate(input: {
@@ -606,17 +610,18 @@ export async function upsertFollowGate(input: {
   commentId: string;
   ruleId: string;
   igFromUsername: string | null;
+  fromRecentComments?: boolean;
 }): Promise<string> {
   const sql = await getSql();
   const rows = await sql.query<{ id: string }>(
-    `insert into hypeup_follow_gate (id, user_id, comment_id, rule_id, ig_from_username)
-     values ($1, $2, $3, $4, $5)
+    `insert into hypeup_follow_gate (id, user_id, comment_id, rule_id, ig_from_username, from_recent_comments)
+     values ($1, $2, $3, $4, $5, $6)
      on conflict (user_id, comment_id) do update set
        rule_id = excluded.rule_id,
        ig_from_username = excluded.ig_from_username
      where hypeup_follow_gate.status = 'pending'
      returning id`,
-    [newId(), input.userId, input.commentId, input.ruleId, input.igFromUsername],
+    [newId(), input.userId, input.commentId, input.ruleId, input.igFromUsername, input.fromRecentComments ?? false],
   );
   if (rows[0]) return rows[0].id;
   const existing = await sql.query<{ id: string }>(
@@ -682,8 +687,9 @@ export async function listPendingFollowGates(userId: string): Promise<FollowGate
     rule_id: string;
     ig_from_username: string | null;
     status: string;
+    from_recent_comments: boolean;
   }>(
-    `select id, user_id, comment_id, rule_id, ig_from_username, status
+    `select id, user_id, comment_id, rule_id, ig_from_username, status, from_recent_comments
      from hypeup_follow_gate
      where user_id = $1 and status = 'pending'
      order by created_at desc`,
@@ -696,6 +702,7 @@ export async function listPendingFollowGates(userId: string): Promise<FollowGate
     ruleId: row.rule_id,
     igFromUsername: row.ig_from_username,
     status: row.status,
+    fromRecentComments: asBool(row.from_recent_comments),
   }));
 }
 

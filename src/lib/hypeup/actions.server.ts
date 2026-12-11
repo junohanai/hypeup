@@ -38,7 +38,7 @@ import { ensureDemoData } from "./seed";
 import { getSession } from "./session.server";
 import { getFollowerMessages } from "./rule-messages";
 import type { InstagramSyncEvent, InstagramSyncInput, SyncReport } from "./sync-contract";
-import type { CommentItem, MediaItem } from "./types";
+import type { CommentItem, MediaItem, RuleItem } from "./types";
 import { deleteComment, hideComment, listMediaComments, readCommentOrigin, replyToComment } from "@/lib/instagram/comments";
 import { graphErrorPayload, InstagramApiError, koreanError } from "@/lib/instagram/errors";
 import { canPrivateReply, matchRule, pickPublicReply } from "@/lib/instagram/engine";
@@ -308,10 +308,11 @@ export async function privateReply(
   user: UserRecord,
   commentId: string,
   message: string,
-  options?: { quickReply?: { title: string; payload: string }; logMessage?: string },
+  options?: { quickReply?: { title: string; payload: string }; logMessage?: string; skipIfOwnerAnswered?: boolean },
 ) {
   const comment = await getComment(user.id, commentId);
   if (!comment) throw new Error("not_found");
+  if (options?.skipIfOwnerAnswered && comment.repliedPublic) return false;
   const gate = canPrivateReply(comment);
   if (!gate.ok) throw new Error(gate.reason);
   if (!user.isDemo && !isDemoMode()) {
@@ -335,6 +336,7 @@ export async function privateReply(
     mediaId: comment.mediaId,
     message: options?.logMessage ?? "댓글 DM을 보냈습니다.",
   });
+  return true;
 }
 
 export async function setHidden(user: UserRecord, commentId: string, hidden: boolean) {
@@ -428,6 +430,13 @@ export async function executeRuleOnComment(
     return { skipped: "already" as const };
   }
   if (force) await updateCommentFlags(user.id, comment.id, { automationProcessedAt: new Date().toISOString() });
+  return deliverMatchedRule(user, comment, rule);
+}
+
+/** The caller has already matched the rule and claimed this comment. */
+export async function deliverMatchedRule(
+  user: UserRecord, comment: CommentItem, rule: RuleItem, fromRecentComments = false,
+) {
   await addLog({
     userId: user.id,
     type: "MATCH",
@@ -485,15 +494,19 @@ export async function executeRuleOnComment(
         commentId: comment.id,
         ruleId: rule.id,
         igFromUsername: comment.igFromUsername,
+        fromRecentComments,
       });
       if (!comment.repliedPrivate) {
         try {
           const { openingMessage, buttonLabel } = getFollowerMessages(rule);
-          await privateReply(user, comment.id, openingMessage, {
+          const sent = await privateReply(user, comment.id, openingMessage, {
             quickReply: { title: buttonLabel, payload: followGatePayload(gateId) },
             logMessage: "팔로우 확인 버튼을 보냈습니다.",
+            skipIfOwnerAnswered: fromRecentComments,
           });
+          if (!sent && fromRecentComments) await finishFollowGate(gateId, "skipped");
         } catch (error) {
+          if (fromRecentComments) await finishFollowGate(gateId, "skipped");
           await addLog({
             userId: user.id,
             type: "ERROR",
@@ -519,9 +532,11 @@ export async function executeRuleOnComment(
     }
   }
 
+  let sentPublic = false;
   if (publicText) {
     try {
-      await publicReply(user, comment.id, publicText, true);
+      sentPublic = await publicReply(user, comment.id, publicText, true);
+      if (!sentPublic && fromRecentComments) return { skipped: "answered" as const };
     } catch (error) {
       await addLog({
         userId: user.id,
@@ -532,12 +547,15 @@ export async function executeRuleOnComment(
         message: koreanError(error),
         meta: graphErrorPayload(error),
       });
+      if (fromRecentComments) return { skipped: "public_failed" as const };
     }
   }
 
   if (rule.dmMessage) {
     try {
-      await privateReply(user, comment.id, rule.dmMessage);
+      await privateReply(user, comment.id, rule.dmMessage, {
+        skipIfOwnerAnswered: fromRecentComments && !sentPublic,
+      });
     } catch (error) {
       await addLog({
         userId: user.id,
@@ -637,6 +655,13 @@ export async function ingestWebhookMessage(event: {
       if (await claimFollowGate(gate.id, user.id)) await finishFollowGate(gate.id, "skipped");
       continue;
     }
+    if (gate.fromRecentComments) {
+      const original = await getComment(user.id, gate.commentId);
+      if (!original || original.repliedPublic) {
+        if (await claimFollowGate(gate.id, user.id)) await finishFollowGate(gate.id, "skipped");
+        continue;
+      }
+    }
     if (profile.status === "not_follower") {
       const reminded = await claimFollowReminder(gate.id);
       if (!reminded) continue;
@@ -671,11 +696,19 @@ export async function ingestWebhookMessage(event: {
     const claimed = await claimFollowGate(gate.id, user.id);
     if (!claimed) continue;
     const comment = await getComment(user.id, gate.commentId);
+    if (gate.fromRecentComments && (!comment || comment.repliedPublic)) {
+      await finishFollowGate(gate.id, "skipped");
+      continue;
+    }
     let delivered = false;
     const publicText = pickPublicReply(rule);
     if (publicText && comment && !comment.repliedPublic) {
       try {
         delivered = await publicReply(user, comment.id, publicText, true);
+        if (!delivered && gate.fromRecentComments) {
+          await finishFollowGate(gate.id, "skipped");
+          continue;
+        }
       } catch (error) {
         await addLog({
           userId: user.id,
