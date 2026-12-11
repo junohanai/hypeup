@@ -147,6 +147,8 @@ test("rule-specific follower messages persist and reach each step of the gate", 
     });
     await ingestWebhookMessage(inbound);
     assert.equal(messages.length, 3);
+    const { listRuleActivity } = await server.ssrLoadModule("/src/lib/hypeup/repo.ts");
+    assert.equal((await listRuleActivity(author.id))[base.id].dms, 3);
 
     const reset = await saveRule(author.id, {
       ...base,

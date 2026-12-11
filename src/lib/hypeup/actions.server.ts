@@ -80,7 +80,7 @@ type ImportedComment = Omit<CommentItem, "media" | "automationProcessedAt">;
 type SyncComplete = Extract<InstagramSyncEvent, { type: "done" }>;
 type PublishSync = (event: InstagramSyncEvent) => void;
 
-function flattenComments(
+export function flattenComments(
   mediaId: string,
   comments: IgComment[],
   parentId: string | null,
@@ -270,10 +270,10 @@ export async function loadDeskHome(user: UserRecord) {
   };
 }
 
-export async function publicReply(user: UserRecord, commentId: string, message: string, skipIfAnswered = false) {
+export async function publicReply(user: UserRecord, commentId: string, message: string, ruleId?: string) {
   const comment = await getComment(user.id, commentId);
   if (!comment) throw new Error("not_found");
-  if (skipIfAnswered && comment.repliedPublic) return false;
+  if (ruleId && comment.repliedPublic) return false;
   if (!user.isDemo && !isDemoMode()) {
     const token = plainToken(user);
     if (!token) throw new Error("token_expired");
@@ -297,6 +297,7 @@ export async function publicReply(user: UserRecord, commentId: string, message: 
     userId: user.id,
     type: "PUBLIC_REPLY",
     success: true,
+    ruleId,
     commentId,
     mediaId: comment.mediaId,
     message: "공개 대댓글을 보냈습니다.",
@@ -308,7 +309,7 @@ export async function privateReply(
   user: UserRecord,
   commentId: string,
   message: string,
-  options?: { quickReply?: { title: string; payload: string }; logMessage?: string; skipIfOwnerAnswered?: boolean },
+  options?: { quickReply?: { title: string; payload: string }; logMessage?: string; skipIfOwnerAnswered?: boolean; ruleId?: string },
 ) {
   const comment = await getComment(user.id, commentId);
   if (!comment) throw new Error("not_found");
@@ -332,6 +333,7 @@ export async function privateReply(
     userId: user.id,
     type: "PRIVATE_REPLY",
     success: true,
+    ruleId: options?.ruleId,
     commentId,
     mediaId: comment.mediaId,
     message: options?.logMessage ?? "댓글 DM을 보냈습니다.",
@@ -500,6 +502,7 @@ export async function deliverMatchedRule(
         try {
           const { openingMessage, buttonLabel } = getFollowerMessages(rule);
           const sent = await privateReply(user, comment.id, openingMessage, {
+            ruleId: rule.id,
             quickReply: { title: buttonLabel, payload: followGatePayload(gateId) },
             logMessage: "팔로우 확인 버튼을 보냈습니다.",
             skipIfOwnerAnswered: fromRecentComments,
@@ -535,7 +538,7 @@ export async function deliverMatchedRule(
   let sentPublic = false;
   if (publicText) {
     try {
-      sentPublic = await publicReply(user, comment.id, publicText, true);
+      sentPublic = await publicReply(user, comment.id, publicText, rule.id);
       if (!sentPublic && fromRecentComments) return { skipped: "answered" as const };
     } catch (error) {
       await addLog({
@@ -554,6 +557,7 @@ export async function deliverMatchedRule(
   if (rule.dmMessage) {
     try {
       await privateReply(user, comment.id, rule.dmMessage, {
+        ruleId: rule.id,
         skipIfOwnerAnswered: fromRecentComments && !sentPublic,
       });
     } catch (error) {
@@ -671,6 +675,8 @@ export async function ingestWebhookMessage(event: {
           title: buttonLabel,
           payload: followGatePayload(gate.id),
         });
+        await addLog({ userId: user.id, ruleId: rule.id, commentId: gate.commentId, type: "PRIVATE_REPLY",
+          success: true, message: "팔로우 확인 안내를 다시 보냈습니다." });
       } catch (error) {
         await addLog({
           userId: user.id,
@@ -704,7 +710,7 @@ export async function ingestWebhookMessage(event: {
     const publicText = pickPublicReply(rule);
     if (publicText && comment && !comment.repliedPublic) {
       try {
-        delivered = await publicReply(user, comment.id, publicText, true);
+        delivered = await publicReply(user, comment.id, publicText, rule.id);
         if (!delivered && gate.fromRecentComments) {
           await finishFollowGate(gate.id, "skipped");
           continue;
@@ -748,6 +754,8 @@ export async function ingestWebhookMessage(event: {
     } else if (delivered) {
       try {
         await sendDirectMessage(token, user.igUserId, event.senderId, copy.followerPublicOnly);
+        await addLog({ userId: user.id, ruleId: rule.id, commentId: gate.commentId, mediaId: comment?.mediaId,
+          type: "PRIVATE_REPLY", success: true, message: "팔로워 확인 완료 DM을 보냈습니다." });
       } catch (error) {
         await addLog({
           userId: user.id,

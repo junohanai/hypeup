@@ -43,10 +43,12 @@ test("new-comment automation on an isolated database and stub Instagram transpor
       ingestWebhookComment: ingest,
       executeRuleOnComment,
       ingestWebhookMessage,
+      publicReply, privateReply,
     } = await server.ssrLoadModule("/src/lib/hypeup/actions.server.ts");
     const {
       saveRule,
       listRules,
+      listRuleActivity,
       getComment,
       findUserById,
       upsertCommentBatch,
@@ -100,7 +102,7 @@ test("new-comment automation on an isolated database and stub Instagram transpor
         key,
         fields: url.searchParams.get("fields"),
       });
-      if (responses.has(key)) return responses.get(key)();
+      if (responses.has(key)) return responses.get(key)(url);
       if (init.method === "GET")
         throw new Error("unexpected Instagram read " + path);
       return Response.json({ id: "sent" });
@@ -368,6 +370,17 @@ test("new-comment automation on an isolated database and stub Instagram transpor
       return row?.wake_ticket;
     }
     const jobs = (id) => sql.query("select rule_id,position from hypeup_rule_backfill where rule_id=$1", [id]);
+    // Simulate the official per-post edge with nested replies. This fake is
+    // only for the existing fixtures; the missing-data regression below uses
+    // an independent Instagram response.
+    async function fixturePost(mediaId) {
+      const all = await sql.query("select * from hypeup_comment where media_id=$1 and id<>'retro-imported-later'", [mediaId]);
+      const fields = c => ({id:c.id,text:c.text,timestamp:c.timestamp,from:{id:c.ig_from_id,username:c.ig_from_username}});
+      return Response.json({data:all.filter(c=>!c.parent_id).map(c=>({...fields(c),
+        replies:{data:all.filter(child=>child.parent_id===c.id).map(fields)}}))});
+    }
+    responses.set("/retro-post/comments", () => fixturePost("retro-post"));
+    responses.set("/wake-post/comments", () => fixturePost("wake-post"));
 
     await t.test("24h is opt-in on activation only; save, refresh, stale retry and later re-enable do not opt in", async () => {
       await upsertCommentBatch(owner.id, [recent("retro-no-default")]);
@@ -390,7 +403,7 @@ test("new-comment automation on an isolated database and stub Instagram transpor
       await saveRule(owner.id, { ...recentRule, enabled: false });
     });
 
-    await t.test("checked creation freezes the 24h window and finishes several batches once, with no Instagram reads", async () => {
+    await t.test("checked creation freezes the 24h window and finishes several batches once with one bundled read", async () => {
       const id = "retro-window";
       const batchRule = { ...recentRule, id };
       const expected = ["retro-no-default", "retro-boundary", "retro-at-start", "retro-plain", "retro-other-child",
@@ -432,7 +445,7 @@ test("new-comment automation on an isolated database and stub Instagram transpor
       await finishRecentCommentsWithoutTransport(owner.id, id);
       await finishRecentCommentsWithoutTransport(owner.id, id);
       assert.deepEqual(await jobs(id), []);
-      assert.deepEqual(calls.filter((c) => c.method === "GET"), []);
+      assert.deepEqual(calls.filter((c) => c.method === "GET").map(c=>c.path), ["/retro-post/comments"]);
       assert.deepEqual(calls.filter((c) => c.path.endsWith("/messages")).map((c) => c.key).sort(), [...expected].sort());
       assert.deepEqual(calls.filter((c) => c.path.endsWith("/replies")).map((c) => c.path).sort(),
         expected.map((x) => "/" + x + "/replies").sort());
@@ -458,7 +471,7 @@ test("new-comment automation on an isolated database and stub Instagram transpor
       calls.length = 0;
       await saveRule(owner.id, draft, true);
       await finishRecentCommentsWithoutTransport(owner.id, id);
-      assert.deepEqual(calls.map((c) => c.key), ["retro-wait"]);
+      assert.deepEqual(calls.filter(c=>c.method==="POST").map((c) => c.key), ["retro-wait"]);
       const [g] = await sql`select id from hypeup_follow_gate where comment_id='retro-wait' and from_recent_comments`;
       assert.ok(g);
       await upsertCommentBatch(owner.id, [recent("retro-wait-child", { parentId: "retro-wait", igFromUsername: "OWNER" })]);
@@ -466,6 +479,78 @@ test("new-comment automation on an isolated database and stub Instagram transpor
       await ingestWebhookMessage({ igUserId: "biz", senderId: "retro-reader", payload: "hypeup_follow:" + g.id });
       assert.deepEqual(calls.filter((c) => c.method === "POST").map((c) => c.key), ["retro-wait"]);
       assert.equal((await sql.query("select status from hypeup_follow_gate where id=$1", [g.id]))[0].status, "skipped");
+    });
+
+    await t.test("actual Instagram time rescues an undated webhook and missing root; local receipt time alone never qualifies", async () => {
+      const id="origin-repair", mediaId="repair-post", draft={...recentRule,id,mediaId};
+      await sql`insert into hypeup_media (id,user_id,media_type) values ('repair-post','operator','IMAGE')`;
+      await upsertCommentBatch(owner.id, [recent("lost-time",{mediaId,timestamp:null}),recent("repair-old",{mediaId,timestamp:null}),
+        recent("owner-echo",{mediaId,parentId:"remote-owner-done",igFromId:"biz",text:"기존 답글"})]);
+      const ig = (id, more={})=>({id,text:"링크",timestamp:time(-60000),username:"visitor",...more});
+      responses.set("/repair-post/comments", () => Response.json({data:[
+        ig("lost-time"),ig("remote-only"),ig("repair-old",{timestamp:time(-90000000)}),
+        ig("remote-owner-done",{replies:{data:[{id:"owner-echo",username:"OwNeR"}]}}),
+        ig("unknown-children",{replies:{data:[{id:"no-identity"}]}}),
+        ig("more-children",{replies:{data:[],paging:{next:"next"}}}),ig("still-no-time",{timestamp:null}),
+      ]}));
+      calls.length=0;
+      await saveRule(owner.id,draft,true);
+      await finishRecentCommentsWithoutTransport(owner.id,id);
+      assert.deepEqual(calls.map(c=>c.key),["/repair-post/comments","/lost-time/replies","lost-time","/remote-only/replies","remote-only"]);
+      assert.match(calls[0].fields,/replies\.limit\(25\)\{[^}]*\btext\b/);
+      assert.equal((await getComment(owner.id,"owner-echo")).text,"기존 답글");
+      assert.ok((await getComment(owner.id,"lost-time")).timestamp);
+      assert.deepEqual((await listRuleActivity(owner.id))[id],{replies:2,dms:2,catchup:{state:"complete",matched:2}});
+      // Manual inbox sends and different/failed rules cannot inflate the total.
+      await upsertCommentBatch(owner.id,[recent("manual-only",{mediaId})]);
+      await publicReply(owner,"manual-only","수동 안내"); await privateReply(owner,"manual-only","수동 DM");
+      await sql`insert into hypeup_event_log(id,user_id,rule_id,type,success,message) values
+        ('failed-send','operator','origin-repair','PRIVATE_REPLY',false,'fixture')`;
+      assert.equal((await listRuleActivity(owner.id))[id].dms,2);
+      assert.equal((await listRuleActivity(owner.id))[id].replies,2);
+      assert.deepEqual(await listRuleActivity("not-the-owner"),{});
+    });
+
+    await t.test("ALL follows both media and comment cursors and finds recent comments on old posts, without per-comment reads",async()=>{
+      const id="all-remote", draft={...recentRule,id,scope:"ALL",mediaId:null};
+      const cg = id=>({id,text:"링크",timestamp:time(-3600000),from:{id:"reader"}});
+      const older = {id:"long-ago-post",media_type:"IMAGE",timestamp:time(-300*86400000)};
+      responses.set("/me/media", url=> Response.json(url.searchParams.get("after")?{data:[
+        {...older,id:"other-archive",comments:{data:[cg("feed-second")]}}
+      ]}:{data:[{...older,comments:{data:[cg("feed-first")],paging:{next:"https://graph.instagram.com/?after=more-comments",cursors:{after:"more-comments"}}}}],
+        paging:{next:"https://graph.instagram.com/?after=more-media",cursors:{after:"more-media"}}}));
+      responses.set("/long-ago-post/comments", u=>{
+        assert.equal(u.searchParams.get("after"),"more-comments");
+        return Response.json({data:[cg("feed-first"),cg("post-second"),{...cg("ancient"),timestamp:time(-36*3600000)}],
+          paging:{next:"older",cursors:{after:"never-needed"}}});
+      });
+      calls.length=0;
+      await saveRule(owner.id,draft,true);await finishRecentCommentsWithoutTransport(owner.id,id);
+      assert.deepEqual(calls.filter(c=>c.method==="GET").map(c=>c.key),["/me/media","/long-ago-post/comments","/me/media"]);
+      assert.deepEqual(calls.filter(c=>c.path.endsWith("/messages")).map(c=>c.key),["feed-first","post-second","feed-second"]);
+      assert.deepEqual((await listRuleActivity(owner.id))[id],{replies:3,dms:3,catchup:{state:"complete",matched:3}});
+    });
+
+    await t.test("read limits wait without sending from stale data and a stop during a read cancels delivery",async()=>{
+      const id="read-blocked",mediaId="blocked-post",draft={...recentRule,id,mediaId};
+      await sql`insert into hypeup_media(id,user_id,media_type) values('blocked-post','operator','IMAGE')`;
+      await upsertCommentBatch(owner.id,[recent("cached-risk",{mediaId})]);
+      calls.length=0;
+      responses.set("/blocked-post/comments",()=>Response.json({error:{code:4,message:"limited"}},{status:429}));
+      await saveRule(owner.id,draft,true);await finishRecentCommentsWithoutTransport(owner.id,id);
+      assert.equal((await listRuleActivity(owner.id))[id].catchup.state,"waiting");
+      assert.deepEqual(calls.map(c=>c.key),["/blocked-post/comments"]);
+      responses.set("/blocked-post/comments",()=>Response.json({error:{code:190,message:"expired"}},{status:401}));
+      await processRecentComments(await ticketFor(id));
+      assert.equal((await listRuleActivity(owner.id))[id].catchup.state,"failed");
+      await saveRule(owner.id,{...draft,enabled:false}); await saveRule(owner.id,draft,true);
+      responses.set("/blocked-post/comments",async()=>{
+        await saveRule(owner.id,{...draft,enabled:false});
+        return Response.json({data:[{id:"cached-risk",text:"링크",username:"reader",timestamp:time(-5000)}]});
+      });
+      await finishRecentCommentsWithoutTransport(owner.id,id);
+      assert.equal((await listRuleActivity(owner.id))[id].catchup.state,"cancelled");
+      assert.equal(calls.filter(c=>c.method==="POST").length,0);
     });
 
     await t.test("hosted delivery uses a one-use ticket, recovers a lost wake and finishes after the page is closed", async () => {

@@ -23,6 +23,7 @@ import {
   listLogs,
   listMedia,
   listRules,
+  listRuleActivity,
   saveRule,
 } from "./repo";
 import { clearSessionCookie } from "./session.server";
@@ -164,9 +165,12 @@ export const runRuleFn = createServerFn({ method: "POST" })
 
 export const getAutomations = createServerFn({ method: "GET" }).handler(async () => {
   const user = await safeUser();
-  const [rules, media] = await Promise.all([listRules(user.id), listMedia(user.id)]);
-  return { rules, media };
+  const [rules, media, activity] = await Promise.all([listRules(user.id), listMedia(user.id), listRuleActivity(user.id)]);
+  return { rules, media, activity };
 });
+
+export const getRuleActivity = createServerFn({ method: "GET" }).handler(async () =>
+  listRuleActivity((await safeUser()).id));
 
 export const saveRuleFn = createServerFn({ method: "POST" })
   .validator(ruleSchema)
@@ -175,6 +179,8 @@ export const saveRuleFn = createServerFn({ method: "POST" })
     if (data.matchMode !== "ANY" && data.keywords.length === 0) {
       throw new Error("키워드를 입력하세요.");
     }
+    if (data.enabled && data.includeRecentComments && data.scope === "MEDIA" &&
+        (!data.mediaId || !(await getMedia(user.id, data.mediaId)))) throw new Error("내 게시물을 선택해 주세요.");
     if (data.dmMessage && dmTextBytes(data.dmMessage) > DM_TEXT_LIMIT) {
       const previous = data.id ? await getRule(user.id, data.id) : null;
       // Allow existing oversized messages to be disabled or edited without losing their text.

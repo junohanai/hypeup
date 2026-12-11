@@ -9,6 +9,7 @@ import type {
   MediaItem,
   OverviewStats,
   RuleItem,
+  RuleActivity,
 } from "./types";
 import { DEMO_USER_ID } from "./env.server";
 
@@ -311,6 +312,7 @@ export async function upsertMedia(userId: string, media: MediaItem): Promise<voi
 export async function upsertMediaBatch(
   userId: string,
   media: readonly MediaItem[],
+  onlyIfMissing = false,
 ): Promise<void> {
   if (!media.length) return;
   const rows = [...new Map(media.map((item) => [item.id, item])).values()];
@@ -336,8 +338,8 @@ export async function upsertMediaBatch(
       like_count = excluded.like_count,
       comments_count = excluded.comments_count,
       updated_at = now()
-    where hypeup_media.user_id = excluded.user_id`,
-    [userId, JSON.stringify(rows)],
+    where hypeup_media.user_id = excluded.user_id and not $3::boolean`,
+    [userId, JSON.stringify(rows), onlyIfMissing],
   );
 }
 
@@ -380,7 +382,7 @@ export async function upsertCommentBatch(
       previous
         ? {
             ...previous,
-            text: comment.text,
+            text: comment.text || previous.text,
             parentId: comment.parentId ?? previous.parentId,
             timestamp: previous.timestamp && comment.timestamp
               ? (Date.parse(previous.timestamp) <= Date.parse(comment.timestamp) ? previous.timestamp : comment.timestamp)
@@ -409,7 +411,7 @@ export async function upsertCommentBatch(
     join hypeup_media m on m.id = c."mediaId" and m.user_id = $1
     order by c.id
     on conflict (id) do update set
-      text = excluded.text,
+      text = coalesce(nullif(excluded.text, ''), hypeup_comment.text),
       parent_id = coalesce(hypeup_comment.parent_id, excluded.parent_id),
       timestamp = least(hypeup_comment.timestamp, excluded.timestamp),
       hidden = hypeup_comment.hidden,
@@ -523,6 +525,21 @@ export async function listRules(userId: string): Promise<StoredRule[]> {
     [userId],
   );
   return rows.map(mapRule);
+}
+
+export async function listRuleActivity(userId: string): Promise<Record<string, RuleActivity>> {
+  const sql = await getSql();
+  const rows = await sql.query<{id: string; replies: number; dms: number; state: NonNullable<RuleActivity["catchup"]>["state"] | null; matched: number | null}>(
+    `select r.id, coalesce(t.replies,0) as replies, coalesce(t.dms,0) as dms, s.state, s.matched
+     from hypeup_rule r left join (
+       select rule_id, count(*) filter(where type='PUBLIC_REPLY')::int as replies,
+         count(*) filter(where type='PRIVATE_REPLY')::int as dms from hypeup_event_log
+       where user_id=$1 and success and rule_id is not null and type in ('PUBLIC_REPLY','PRIVATE_REPLY') group by rule_id
+     ) t on t.rule_id=r.id
+     left join hypeup_rule_backfill_result s on s.rule_id=r.id and s.user_id=r.user_id where r.user_id=$1`, [userId]);
+  return Object.fromEntries(rows.map(r => [r.id, {
+    replies: Number(r.replies), dms: Number(r.dms), catchup: r.state ? {state:r.state,matched:Number(r.matched)} : null,
+  }]));
 }
 
 export async function getRule(userId: string, id: string): Promise<RuleItem | null> {

@@ -85,6 +85,12 @@ export type EventLogItem = {
   createdAt: string;
 };
 
+export type RuleActivity = {
+  replies: number;
+  dms: number;
+  catchup: null | { state: "checking" | "waiting" | "complete" | "cancelled" | "failed"; matched: number };
+};
+
 export type OverviewStats = {
   commentsToday: number;
   publicRepliesToday: number;

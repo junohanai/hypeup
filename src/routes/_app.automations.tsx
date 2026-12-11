@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as AlertDialog from "@radix-ui/react-alert-dialog";
-import { Pencil, Plus, Trash2, X, Zap } from "lucide-react";
+import { MessageCircle, Send, Pencil, Plus, Trash2, X, Zap } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/empty-state";
@@ -15,8 +16,8 @@ import {
 } from "@/components/rule-form";
 import { RuleSimulator } from "@/components/rule-simulator";
 import { copy } from "@/lib/hypeup/copy";
-import { deleteRuleFn, getAutomations, saveRuleFn } from "@/lib/hypeup/api";
-import type { RuleItem } from "@/lib/hypeup/types";
+import { deleteRuleFn, getAutomations, getRuleActivity, saveRuleFn } from "@/lib/hypeup/api";
+import type { RuleActivity, RuleItem } from "@/lib/hypeup/types";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/automations")({
@@ -25,9 +26,19 @@ export const Route = createFileRoute("/_app/automations")({
 });
 
 function AutomationsPage() {
-  const { rules, media } = Route.useLoaderData();
+  const { rules, media, activity: loadedActivity } = Route.useLoaderData();
   const { user } = Route.useRouteContext();
   const router = useRouter();
+  const { data: activity = loadedActivity, refetch: refreshActivity } = useQuery({
+    queryKey: ["automation-sends", user.id],
+    queryFn: () => getRuleActivity(),
+    placeholderData: loadedActivity,
+    enabled: typeof window !== "undefined" && rules.length > 0,
+    staleTime: 5_000,
+    refetchInterval: (query) => Object.values(query.state.data ?? {}).some(a => a.catchup?.state === "checking") ?
+      5_000 : rules.some(r => r.enabled) ? 25_000 : false,
+    refetchIntervalInBackground: false,
+  });
   const openButton = useRef<HTMLButtonElement | null>(null);
   const createButton = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -58,6 +69,7 @@ function AutomationsPage() {
     toast.success("룰을 저장했습니다.");
     closeEditor();
     await router.invalidate();
+    void refreshActivity();
   }
 
   async function updateRule(
@@ -69,6 +81,7 @@ function AutomationsPage() {
     try {
       await action();
       await router.invalidate();
+      void refreshActivity();
       if (success) toast.success(success);
     } catch {
       toast.error(copy.genericError);
@@ -81,7 +94,7 @@ function AutomationsPage() {
     <div>
       <PageHeader
         title="자동화"
-        description="자동화를 켜면 그때부터 새로 달리는 댓글에 응답해요."
+        description="자동화를 켜면 그때부터 새로 달리는 댓글에 응답해요. 보낸 DM에는 팔로우 확인 안내도 포함돼요."
         action={
           rules.length ? (
             <button
@@ -154,6 +167,7 @@ function AutomationsPage() {
                     }}
                   />
                 </div>
+                <RuleSendCounts activity={activity[rule.id] ?? loadedActivity[rule.id]} />
                 {rule.keywords.length ? (
                   <div
                     className="mt-3 flex flex-wrap gap-1.5 pl-1 sm:pl-[3.25rem]"
@@ -292,12 +306,34 @@ function AutomationsPage() {
             setActivation(null);
             toast.success(includeRecentComments ? "자동화를 켰어요. 최근 24시간 댓글도 확인할게요." : "자동화를 켰어요.");
             await router.invalidate();
+            void refreshActivity();
           }}
           onCloseFocus={() => {
             if (!activation.fromEditor) openButton.current?.focus({ preventScroll: true });
           }}
         />
       )}
+    </div>
+  );
+}
+
+function RuleSendCounts({ activity }: { activity?: RuleActivity }) {
+  const recent = activity?.catchup;
+  const status = !recent ? null :
+    recent.state === "checking" ? "최근 24시간 댓글 확인 중" :
+    recent.state === "waiting" ? "Instagram 응답 대기 · 자동으로 다시 확인해요" :
+    recent.state === "failed" ? "최근 24시간 댓글을 끝까지 확인하지 못했어요" :
+    recent.state === "cancelled" ? "24시간 소급 처리 중단" :
+    recent.matched ? `24시간 소급 완료 · 대상 ${recent.matched.toLocaleString("ko-KR")}개` : "24시간 확인 완료 · 새로 응답할 댓글 없음";
+  return (
+    <div className="mt-2.5 sm:pl-[3.25rem]">
+      <dl aria-label="룰 누적 발송" className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
+        <div className="flex items-center gap-1.5"><dt className="inline-flex items-center gap-1.5 text-muted"><MessageCircle aria-hidden className="size-3.5" />보낸 답글</dt>
+          <dd className="font-semibold tabular-nums">{(activity?.replies ?? 0).toLocaleString("ko-KR")}개</dd></div>
+        <div className="flex items-center gap-1.5"><dt className="inline-flex items-center gap-1.5 text-muted"><Send aria-hidden className="size-3.5" />보낸 DM</dt>
+          <dd className="font-semibold tabular-nums">{(activity?.dms ?? 0).toLocaleString("ko-KR")}통</dd></div>
+      </dl>
+      {status && <p role="status" className={cn("mt-1.5 text-xs text-muted", recent?.state === "failed" && "text-danger")}>{status}</p>}
     </div>
   );
 }
@@ -354,7 +390,7 @@ function ActivateRuleDialog({ name, onCancel, onConfirm, onCloseFocus }: {
             <span>
               <span id="include-recent-label" className="block text-sm font-semibold">최근 24시간 댓글도 처리</span>
               <span id="include-recent-help" className="mt-1 block text-sm leading-5 text-muted">
-                댓글함에 있는 미처리 댓글을 이번 한 번만 확인해요. 내가 썼거나 이미 답글·DM을 보낸 댓글은 건너뛰어요.
+                Instagram에서 지난 24시간 댓글을 한 번 불러와요. 내가 썼거나 이미 답글·DM을 보낸 것으로 확인된 댓글은 건너뛰어요.
               </span>
             </span>
           </label>
